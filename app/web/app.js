@@ -410,7 +410,13 @@ VIEWS.weeek = async (v, tab) => {
     const t = await api(`/weeek/tasks?show_hidden=${showHidden}`);
     w.innerHTML = `<div class="row"><button id="wimp">Импортировать задачи из WEEEK</button><a class="small" href="#weeek/tasks${showHidden ? "" : "-hidden"}">${showHidden ? "Не показывать скрытые" : "Показать скрытые"}</a></div><div id="wres"></div>
     <div class="small muted">Учебные задачи WEEEK («Создайте проект» и т.п.) скрываются сами. Любую задачу можно скрыть кнопкой «скрыть»: в WEEEK она останется, просто не будет мешать здесь.</div>
-    <div class="card">${taskTable(t)}</div>`;
+    <div class="row"><input id="wq" class="grow" placeholder="Поиск по названию или исполнителю"></div><div id="wlist"></div>`;
+    const draw = () => {
+      const q = ($("#wq").value || "").toLowerCase();
+      const f = t.filter((x) => !q || x.title.toLowerCase().includes(q) || (x.assignee_names || []).join(" ").toLowerCase().includes(q));
+      $("#wlist").innerHTML = taskGroups(f);
+    };
+    $("#wq").oninput = draw; draw();
     $("#wimp").onclick = async (ev) => {
       const b = ev.target; b.disabled = true; b.textContent = "Импортирую… это может занять до пары минут";
       $("#wres").innerHTML = "";
@@ -448,7 +454,16 @@ VIEWS.weeek = async (v, tab) => {
   }
 };
 function taskTable(t, withWho = true) {
-  return `<table><tr><th>ID</th><th>Название</th>${withWho ? "<th>Исполнители</th>" : ""}<th>Дедлайн</th><th>Статус</th><th></th></tr>${t.map((x) => `<tr class="click" onclick="openTask('${esc(x.id)}')" style="${x.hidden ? "opacity:.5" : ""}"><td class="mono">${esc(x.id)} ${testTag(x.is_test)}</td><td>${esc(x.title)} ${x.by_agent ? tag("агент") : ""}</td>${withWho ? `<td>${esc((x.assignee_names || x.assignees).join(", "))}</td>` : ""}<td>${esc(x.due ? String(x.due).slice(0, 10) : "")}</td><td>${x.completed ? tag("готово", "t-ok") : x.due && String(x.due).slice(0, 10) < today() ? tag("просрочена", "t-bad") : tag("активна")}</td><td><button class="sec" onclick="event.stopPropagation();hideTask('${esc(x.id)}',${!x.hidden})">${x.hidden ? "вернуть" : "скрыть"}</button></td></tr>`).join("") || `<tr><td class='muted' colspan=6>задач нет</td></tr>`}</table>`;
+  return `<table><tr><th>ID</th><th>Название</th>${withWho ? "<th>Исполнители</th>" : ""}<th>Создана</th><th>Дедлайн</th><th>Статус</th><th></th></tr>${t.map((x) => `<tr class="click" onclick="openTask('${esc(x.id)}')" style="${x.hidden ? "opacity:.5" : ""}"><td class="mono">${esc(x.id)} ${testTag(x.is_test)}</td><td>${esc(x.title)} ${x.by_agent ? tag("агент") : ""}</td>${withWho ? `<td>${esc((x.assignee_names || x.assignees).join(", "))}</td>` : ""}<td class="muted">${esc(x.created_at ? String(x.created_at).slice(0, 10) : "")}</td><td>${esc(x.due ? String(x.due).slice(0, 10) : "")}</td><td>${x.completed ? tag("готово", "t-ok") : x.due && String(x.due).slice(0, 10) < today() ? tag("просрочена", "t-bad") : tag("активна")}</td><td><button class="sec" onclick="event.stopPropagation();hideTask('${esc(x.id)}',${!x.hidden})">${x.hidden ? "вернуть" : "скрыть"}</button></td></tr>`).join("") || `<tr><td class='muted' colspan=7>задач нет</td></tr>`}</table>`;
+}
+function taskGroups(t, withWho = true) {
+  const d = today();
+  const act = t.filter((x) => !x.completed), done = t.filter((x) => x.completed);
+  const groups = [["🔴 Просрочено", act.filter((x) => x.due && String(x.due).slice(0, 10) < d), true],
+    ["🟡 На сегодня", act.filter((x) => x.due && String(x.due).slice(0, 10) === d), true],
+    ["🟢 В работе", act.filter((x) => !x.due || String(x.due).slice(0, 10) > d), true],
+    ["✅ Закрытые", done, false]];
+  return groups.filter(([, x]) => x.length).map(([n, x, open]) => `<details ${open ? "open" : ""} style="margin-bottom:10px"><summary><b>${n}</b> <span class="muted">(${x.length})</span></summary><div class="card">${taskTable(x, withWho)}</div></details>`).join("") || "<div class='muted'>Задач нет. Нажми «Импортировать задачи из WEEEK».</div>";
 }
 const today = () => new Date().toISOString().slice(0, 10);
 async function openTask(id, refresh = false) {
@@ -491,14 +506,11 @@ VIEWS.mytasks = async (v) => {
   }
   const t = await api("/weeek/tasks?mine=true");
   const d = today();
-  const act = t.filter((x) => !x.completed), done = t.filter((x) => x.completed);
-  const groups = [["Просрочено", act.filter((x) => x.due && String(x.due).slice(0, 10) < d)], ["На сегодня", act.filter((x) => x.due && String(x.due).slice(0, 10) === d)],
-    ["Дальше", act.filter((x) => x.due && String(x.due).slice(0, 10) > d)], ["Без срока", act.filter((x) => !x.due)]];
+  const act = t.filter((x) => !x.completed), overdue = act.filter((x) => x.due && String(x.due).slice(0, 10) < d);
   v.innerHTML = `<h1>Мои задачи <span class="small muted">${esc(me.name || "")}</span></h1>
-    <div class="row">${tag("в работе: " + act.length)} ${tag("просрочено: " + groups[0][1].length, groups[0][1].length ? "t-bad" : "t-ok")} ${tag("сделано: " + done.length)}
+    <div class="row">${tag("в работе: " + act.length)} ${tag("просрочено: " + overdue.length, overdue.length ? "t-bad" : "t-ok")} ${tag("сделано: " + (t.length - act.length))}
     <a class="small" href="#weeek/tasks">обновить из WEEEK</a><a class="small" href="javascript:void(0)" onclick="resetMe()">это не я</a></div>
-    ${groups.filter(([, x]) => x.length).map(([n, x]) => `<h2>${n} (${x.length})</h2><div class="card">${taskTable(x, false)}</div>`).join("") || "<div class='muted'>Активных задач нет 🎉</div>"}
-    ${done.length ? `<details><summary>Сделано (${done.length})</summary><div class="card">${taskTable(done, false)}</div></details>` : ""}`;
+    ${taskGroups(t, false)}`;
 };
 async function resetMe() { await api("/weeek/me", {body: {user_id: null}}); route(); }
 async function tplSave(id, status) { await api(`/weeek/templates/${id}`, {method: "PATCH", body: {status, title_pattern: $("#tp" + id).value, body: $("#tbd" + id).value}}); route(); }

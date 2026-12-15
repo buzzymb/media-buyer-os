@@ -731,7 +731,8 @@ def weeek_import(body: ImportTasksIn, db: Session = Depends(get_db), user: User 
 def _task_out(t: WeeekTask, names: dict, hidden: set) -> dict:
     return {"id": t.weeek_id, "title": t.title, "column_id": t.column_id, "assignees": t.assignees,
             "assignee_names": [names.get(a, "неизвестный участник") for a in t.assignees or []], "due": t.due,
-            "completed": t.completed, "by_agent": t.created_by_agent, "is_test": t.is_test, "hidden": t.weeek_id in hidden}
+            "completed": t.completed, "by_agent": t.created_by_agent, "is_test": t.is_test, "hidden": t.weeek_id in hidden,
+            "created_at": (t.raw or {}).get("createdAt") or (t.imported_at.isoformat() if t.imported_at else None)}
 
 
 @router.get("/weeek/tasks")
@@ -745,13 +746,15 @@ def weeek_tasks(q: str = "", mine: bool = False, show_hidden: bool = False,
     names, hidden = weeek.member_names(db), weeek.hidden_ids(db)
     me = weeek.my_user_id(db)
     out = []
-    for t in qs.order_by(WeeekTask.id.desc()).limit(2000):
+    for t in qs.all():
         if t.weeek_id in hidden and not show_hidden:
             continue
         if mine and (not me or me not in (t.assignees or [])):
             continue
         out.append(_task_out(t, names, hidden))
-    return out[:500]
+    # Свежие сверху: по дате создания в WEEEK, при равенстве — по номеру задачи.
+    out.sort(key=lambda x: (str(x["created_at"] or ""), int(x["id"]) if str(x["id"]).isdigit() else 0), reverse=True)
+    return out[:1000]
 
 
 @router.get("/weeek/tasks/{task_id}")
