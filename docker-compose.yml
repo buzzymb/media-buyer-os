@@ -1,20 +1,32 @@
+# Запуск: bash docker-start.sh  (или docker-start.bat на Windows)
+# Адрес: http://localhost:8899  — отдельный порт, не пересекается с другими программами на 8877.
+name: media-buyer-brain
 services:
   db:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: mbb
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_PASSWORD: mbb-local
       POSTGRES_DB: mbb
     volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mbb"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
   app:
     build: .
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
-      DATABASE_URL: postgresql+psycopg://mbb:${POSTGRES_PASSWORD:-change-me}@db:5432/mbb
+      DATABASE_URL: postgresql+psycopg://mbb:mbb-local@db:5432/mbb
       STORAGE_DIR: /data/storage
     volumes: [storage:/data]
-    ports: ["8000:8000"]
-    depends_on: [db]
+    ports: ["127.0.0.1:${APP_PORT:-8899}:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
 volumes:
   pgdata: {}
   storage: {}

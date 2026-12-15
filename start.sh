@@ -3,7 +3,7 @@
 # Первый запуск ставит всё нужное (1–3 минуты), следующие — несколько секунд.
 set -e
 cd "$(dirname "$0")"
-PORT="${PORT:-8877}"
+PORT="${PORT:-8898}"
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "Не найден Python. Установите его с https://www.python.org/downloads/ и запустите этот файл снова."

@@ -2,7 +2,7 @@
 chcp 65001 >nul
 rem Запуск Media Buyer Brain на Windows. Двойной щелчок по этому файлу.
 cd /d "%~dp0"
-set PORT=8877
+set PORT=8898
 where python >nul 2>nul || (echo Не найден Python. Установите с https://www.python.org/downloads/ ^(галочка "Add Python to PATH"^) & pause & exit /b 1)
 if not exist .venv (echo Первый запуск: устанавливаю нужные компоненты... & python -m venv .venv)
 call .venv\Scripts\activate.bat
