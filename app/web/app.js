@@ -2,6 +2,8 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const fmt = (v, d = 2) => v === null || v === undefined || v === "" ? "—" : (typeof v === "number" ? (Math.abs(v) >= 1000 ? v.toLocaleString("ru-RU", {maximumFractionDigits: 0}) : v.toLocaleString("ru-RU", {maximumFractionDigits: d})) : esc(v));
+const _urlToken = new URLSearchParams(location.search).get("token");
+if (_urlToken) { localStorage.setItem("mbb_token", _urlToken); history.replaceState(null, "", location.pathname + location.hash); }
 let TOKEN = localStorage.getItem("mbb_token") || "";
 let STATUS = null;
 let CONV_ID = null;
