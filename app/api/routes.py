@@ -1,0 +1,983 @@
+from __future__ import annotations
+
+import shutil
+import tempfile
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from .. import llm
+from ..agent import core as agent
+from ..agent import tools as T
+from ..config import settings
+from ..db import get_db
+from ..models import (AdCreativeMap, Approach, ApproachCategory, ApproachClassification, AssignmentRule, AuditLog,
+                      Conversation, Creative, Experiment, ImportBatch, KnowledgeEntry, Landing, MemoryItem,
+                      PendingAction, StatRow, TaskDraft, TaskTemplate, User, WeeekTask)
+from ..security import ROLES, audit, current_user, hash_token, new_token, require_role
+from ..services import (approaches as appr, creatives as cr, experiments as exps, knowledge as kb, landings as ld,
+                        search as srch, stats, tasks as tk, video, weeek)
+
+router = APIRouter(prefix="/api")
+viewer, creative_role, buyer, admin = (require_role(r) for r in ("viewer", "creative", "buyer", "admin"))
+
+
+def ctx_for(db: Session, user: User) -> T.ToolContext:
+    return T.ToolContext(db=db, user=user, mode="operator", actor="user")
+
+
+def call(db: Session, user: User, name: str, args: dict) -> dict:
+    out = T.run_tool(ctx_for(db, user), name, args)
+    if "error" in out:
+        db.commit()  # запись в журнале об ошибке сохраняется
+        raise HTTPException(400, out)
+    return out
+
+
+# ---------------- Система ----------------
+
+@router.get("/health")
+def health():
+    return {"ok": True}
+
+
+@router.get("/status")
+def status(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    import shutil as sh
+    return {
+        "test_mode": settings.test_mode,
+        "integrations": {
+            "llm": {"connected": settings.llm_enabled, "models": {"complex": settings.model_complex, "cheap": settings.model_cheap}},
+            "embeddings": {"provider": settings.embeddings_provider if (settings.embeddings_provider != "voyage" or settings.voyage_api_key) else "local"},
+            "stt": {"provider": settings.stt_provider},
+            "ffmpeg": {"available": bool(sh.which("ffmpeg") and sh.which("ffprobe"))},
+            "weeek": weeek.status(db),
+            "meta": {"connected": False, "note": "Этап 4. Сейчас статистика Meta импортируется через CSV."},
+            "tracker": {"connected": False, "note": "Этап 4. Сейчас статистика трекера импортируется через CSV."},
+            "telegram": {"connected": bool(settings.telegram_bot_token), "note": "Этап 6"},
+            "database": {"url": settings.database_url.split("@")[-1].split("///")[-1]},
+        },
+        "agent_mode": agent.get_mode(db), "pending_actions": T.count_pending(db),
+        "user": {"name": user.name, "role": user.role},
+    }
+
+
+@router.get("/me")
+def me(user: User = Depends(current_user)):
+    return {"id": user.id, "name": user.name, "role": user.role}
+
+
+class UserIn(BaseModel):
+    name: str
+    role: str = "viewer"
+    weeek_user_id: str | None = None
+
+
+@router.post("/users")
+def create_user(body: UserIn, db: Session = Depends(get_db), user: User = Depends(admin)):
+    if body.role not in ROLES:
+        raise HTTPException(400, f"Роли: {ROLES}")
+    token = new_token()
+    u = User(name=body.name, role=body.role, token_hash=hash_token(token), weeek_user_id=body.weeek_user_id)
+    db.add(u)
+    audit(db, "user:create", {"name": body.name, "role": body.role}, user=user)
+    return {"id": u.id, "token": token, "note": "Токен показывается один раз. Передайте его сотруднику безопасным способом."}
+
+
+@router.get("/users")
+def list_users(db: Session = Depends(get_db), user: User = Depends(admin)):
+    return [{"id": u.id, "name": u.name, "role": u.role, "weeek_user_id": u.weeek_user_id} for u in db.query(User).all()]
+
+
+@router.get("/dashboard")
+def dashboard(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    rep = T.daily_report(db)
+    insights = db.query(KnowledgeEntry).filter(KnowledgeEntry.kind.in_(["hypothesis", "result", "fact"])) \
+        .order_by(KnowledgeEntry.updated_at.desc()).limit(6).all()
+    ready = db.query(Creative).filter(Creative.status == "active").order_by(Creative.created_at.desc()).limit(8).all()
+    return {
+        "report": rep, "insights": [kb.kb_dict(e) for e in insights],
+        "active_tasks": [{"id": t.weeek_id, "title": t.title, "due": t.due, "is_test": t.is_test}
+                         for t in db.query(WeeekTask).filter_by(completed=False).order_by(WeeekTask.id.desc()).limit(10)],
+        "recent_creatives": [cr.creative_dict(c) for c in ready],
+        "experiments": [exps.experiment_dict(e) for e in db.query(Experiment).order_by(Experiment.created_at.desc()).limit(6)],
+        "counts": {"creatives": db.query(func.count(Creative.id)).scalar(), "approaches": db.query(func.count(Approach.id)).scalar(),
+                   "landings": db.query(func.count(Landing.id)).scalar(), "kb": db.query(func.count(KnowledgeEntry.id)).scalar(),
+                   "stat_rows": db.query(func.count(StatRow.id)).scalar()},
+    }
+
+
+@router.get("/audit")
+def audit_log(limit: int = 200, db: Session = Depends(get_db), user: User = Depends(admin)):
+    rows = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(limit).all()
+    return [{"ts": r.ts.isoformat(), "user_id": r.user_id, "actor": r.actor, "action": r.action, "params": r.params,
+             "status": r.status, "detail": r.detail} for r in rows]
+
+
+@router.get("/ai-usage")
+def ai_usage(days: int = 30, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return llm.usage_summary(db, days)
+
+
+# ---------------- Креативы ----------------
+
+@router.get("/creatives")
+def list_creatives(q: str = "", geo: str | None = None, kind: str | None = None, approach_id: int | None = None,
+                   language: str | None = None, performer: str | None = None, include_archived: bool = False,
+                   limit: int = 100, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    if q:
+        return srch.search_creatives(db, q, filters={"geo": geo, "kind": kind, "approach_id": approach_id,
+                                                      "language": language, "performer": performer},
+                                     limit=limit, include_archived=include_archived)
+    qs = db.query(Creative)
+    if not include_archived:
+        qs = qs.filter(Creative.status == "active")
+    for k, v in (("geo", geo), ("kind", kind), ("approach_id", approach_id), ("language", language), ("performer", performer)):
+        if v:
+            qs = qs.filter(getattr(Creative, k) == v)
+    return {"mode": "list", "results": [cr.creative_dict(c) for c in qs.order_by(Creative.created_at.desc()).limit(limit)]}
+
+
+@router.post("/creatives/upload")
+async def upload_creative(file: UploadFile | None = File(None), title: str = Form(""), kind: str = Form(""),
+                          geo: str = Form(""), language: str = Form(""), format: str = Form(""), performer: str = Form(""),
+                          offer: str = Form(""), text_content: str = Form(""), parent_code: str = Form(""),
+                          rights_status: str = Form("unknown"), tags: str = Form(""), analyze: bool = Form(True),
+                          db: Session = Depends(get_db), user: User = Depends(creative_role)):
+    tmp = None
+    if file is not None and file.filename:
+        tmpdir = Path(tempfile.mkdtemp())
+        tmp = tmpdir / Path(file.filename).name
+        with open(tmp, "wb") as f:
+            shutil.copyfileobj(file.file, f)
+    if tmp is None and not text_content:
+        raise HTTPException(400, "Нужен файл или текст")
+    hints = cr.parse_filename(file.filename) if tmp else {}
+    c, created = cr.create_creative(
+        db, title=title or (Path(file.filename).stem if tmp else text_content[:60]), kind=kind or (cr.kind_for(tmp.name) if tmp else "script"),
+        geo=geo or hints.get("geo"), language=language or None, fmt=format or None, performer=performer or None,
+        offer=offer or None, source="manual", file_src=tmp, text_content=text_content or None, parent_code=parent_code or None,
+        rights_status=rights_status, tags=[t.strip() for t in tags.split(",") if t.strip()], code=hints.get("code_hint"))
+    audit(db, "creative:upload", {"code": c.code, "created": created}, user=user)
+    result: dict[str, Any] = {"creative": cr.creative_dict(c), "created": created}
+    if created and analyze:
+        out = T.run_tool(ctx_for(db, user), "analyze_creative", {"code": c.code})
+        result["analysis"] = out
+    if tmp:
+        shutil.rmtree(tmp.parent, ignore_errors=True)
+    return result
+
+
+class LocalImportIn(BaseModel):
+    folder: str
+    geo: str | None = None
+    language: str | None = None
+    format: str | None = None
+    performer: str | None = None
+    analyze: bool = True
+
+
+@router.post("/creatives/import/local")
+def import_local(body: LocalImportIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        res = cr.import_local_folder(db, body.folder, defaults=body.model_dump(exclude={"folder", "analyze"}))
+    except (PermissionError, FileNotFoundError) as e:
+        raise HTTPException(400, str(e))
+    audit(db, "creative:import_local", {"folder": body.folder, "created": res["created"]}, user=user)
+    if body.analyze:
+        for it in res["items"]:
+            if it["created"]:
+                it["analysis"] = T.run_tool(ctx_for(db, user), "analyze_creative", {"code": it["code"]}).get("video", {}).get("status")
+    return res
+
+
+@router.get("/creatives/{code}")
+def get_creative(code: str, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    out = call(db, user, "get_creative", {"code": code})
+    c = db.query(Creative).filter_by(code=code).first()
+    out["versions"] = [cr.creative_dict(v) for v in db.query(Creative).filter(
+        (Creative.parent_id == (c.parent_id or c.id)) | (Creative.id == (c.parent_id or c.id))).order_by(Creative.version)]
+    out["classifications"] = [{"approach_id": x.approach_id, "approach": db.get(Approach, x.approach_id).name,
+                               "confidence": x.confidence, "method": x.method, "rationale": x.rationale, "confirmed": x.confirmed}
+                              for x in db.query(ApproachClassification).filter_by(creative_id=c.id)]
+    out["statistics"] = stats.creative_stats(db, code)
+    return out
+
+
+class CreativePatch(BaseModel):
+    title: str | None = None
+    geo: str | None = None
+    language: str | None = None
+    format: str | None = None
+    performer: str | None = None
+    offer: str | None = None
+    rights_status: str | None = None
+    rights_notes: str | None = None
+    compliance_status: str | None = None
+    first_launch_at: date | None = None
+    tags: list[str] | None = None
+    text_content: str | None = None
+
+
+@router.patch("/creatives/{code}")
+def patch_creative(code: str, body: CreativePatch, db: Session = Depends(get_db), user: User = Depends(creative_role)):
+    c = db.query(Creative).filter_by(code=code).first() or _404("Креатив")
+    for k, v in body.model_dump(exclude_none=True).items():
+        setattr(c, k, v.upper() if k == "geo" else v)
+    cr.refresh_embedding(c)
+    audit(db, "creative:update", {"code": code, **body.model_dump(exclude_none=True, mode="json")}, user=user)
+    return cr.creative_dict(c, full=True)
+
+
+class CommentIn(BaseModel):
+    text: str
+
+
+@router.post("/creatives/{code}/comments")
+def comment_creative(code: str, body: CommentIn, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    c = db.query(Creative).filter_by(code=code).first() or _404("Креатив")
+    c.comments = (c.comments or []) + [{"author": user.name, "text": body.text, "at": datetime.now(timezone.utc).isoformat()}]
+    return {"comments": c.comments}
+
+
+class LinkIn(BaseModel):
+    kind: str
+    ref: str
+    note: str = ""
+
+
+@router.post("/creatives/{code}/links")
+def link_creative(code: str, body: LinkIn, db: Session = Depends(get_db), user: User = Depends(creative_role)):
+    c = db.query(Creative).filter_by(code=code).first() or _404("Креатив")
+    cr.add_link(db, c, body.kind, body.ref, body.note)
+    return {"ok": True}
+
+
+@router.post("/creatives/{code}/archive")
+def archive_creative(code: str, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    c = db.query(Creative).filter_by(code=code).first() or _404("Креатив")
+    c.status = "archived" if c.status == "active" else "active"
+    audit(db, "creative:archive", {"code": code, "status": c.status}, user=user)
+    return {"status": c.status}
+
+
+class AnalyzeIn(BaseModel):
+    force: bool = False
+    product_facts: str = ""
+
+
+@router.post("/creatives/{code}/analyze")
+def analyze_creative(code: str, body: AnalyzeIn, db: Session = Depends(get_db), user: User = Depends(creative_role)):
+    return call(db, user, "analyze_creative", {"code": code, **body.model_dump()})
+
+
+@router.post("/creatives/{code}/classify")
+def classify(code: str, db: Session = Depends(get_db), user: User = Depends(creative_role)):
+    c = db.query(Creative).filter_by(code=code).first() or _404("Креатив")
+    return appr.classify_creative(db, c, force=True)
+
+
+class ConfirmApproachIn(BaseModel):
+    approach_id: int
+
+
+@router.post("/creatives/{code}/approach")
+def set_approach(code: str, body: ConfirmApproachIn, db: Session = Depends(get_db), user: User = Depends(creative_role)):
+    c = db.query(Creative).filter_by(code=code).first() or _404("Креатив")
+    db.get(Approach, body.approach_id) or _404("Подход")
+    appr.confirm_classification(db, c, body.approach_id)
+    audit(db, "creative:approach", {"code": code, "approach_id": body.approach_id}, user=user)
+    return cr.creative_dict(c)
+
+
+@router.get("/creatives/{code}/file")
+def creative_file(code: str, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    c = db.query(Creative).filter_by(code=code).first() or _404("Креатив")
+    if not c.file_path or not Path(c.file_path).exists():
+        _404("Файл")
+    return FileResponse(c.file_path, media_type=c.mime or "application/octet-stream")
+
+
+@router.get("/creatives/{code}/keyframes/{name}")
+def keyframe(code: str, name: str, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    p = (settings.storage_dir / "analysis" / code / "frames" / Path(name).name)
+    if not p.exists():
+        _404("Кадр")
+    return FileResponse(p, media_type="image/jpeg")
+
+
+class CompareIn(BaseModel):
+    codes: list[str]
+
+
+@router.post("/creatives/compare")
+def compare(body: CompareIn, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return call(db, user, "compare_creatives", {"codes": body.codes})
+
+
+# ---------------- Подходы ----------------
+
+@router.get("/approaches")
+def list_approaches(q: str = "", include_inactive: bool = False, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    if q:
+        return {"results": srch.search_approaches(db, q, 30)}
+    qs = db.query(Approach)
+    if not include_inactive:
+        qs = qs.filter(Approach.status == "active")
+    counts = dict(db.query(Creative.approach_id, func.count(Creative.id)).group_by(Creative.approach_id).all())
+    return {"results": [appr.approach_dict(a) | {"creatives": counts.get(a.id, 0)} for a in qs.order_by(Approach.name)],
+            "categories": appr.category_tree(db)}
+
+
+class ApproachIn(BaseModel):
+    name: str
+    description: str = ""
+    category_id: int | None = None
+    geos: list[str] = []
+    formats: list[str] = []
+    delivery_traits: str = ""
+    instructions: str = ""
+    conditions: str = ""
+    platform_limits: str = ""
+    references: list[str] = []
+    force: bool = False
+
+
+@router.post("/approaches")
+def create_approach(body: ApproachIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    a, dups = appr.create_approach(db, **body.model_dump(exclude={"references"}))
+    if a is None:
+        return {"created": False, "possible_duplicates": dups,
+                "note": "Похожие подходы уже есть. Повторите с force=true, если это действительно новый подход."}
+    a.references = body.references
+    audit(db, "approach:create", {"name": a.name}, user=user)
+    return {"created": True, "approach": appr.approach_dict(a), "possible_duplicates": dups}
+
+
+@router.get("/approaches/{approach_id}")
+def get_approach(approach_id: int, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return call(db, user, "get_approach_history", {"approach_id": approach_id})
+
+
+@router.patch("/approaches/{approach_id}")
+def patch_approach(approach_id: int, body: ApproachIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    a = db.get(Approach, approach_id) or _404("Подход")
+    for k, v in body.model_dump(exclude={"force"}).items():
+        setattr(a, k, v)
+    appr.refresh_approach_embedding(a)
+    audit(db, "approach:update", {"id": approach_id}, user=user)
+    return appr.approach_dict(a)
+
+
+class MergeIn(BaseModel):
+    source_id: int
+    target_id: int
+
+
+@router.post("/approaches/merge")
+def merge(body: MergeIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    res = appr.merge_approaches(db, body.source_id, body.target_id)
+    audit(db, "approach:merge", body.model_dump(), user=user)
+    return res
+
+
+class SplitIn(BaseModel):
+    approach_id: int
+    new_name: str
+    creative_codes: list[str]
+    description: str = ""
+
+
+@router.post("/approaches/split")
+def split(body: SplitIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    res = appr.split_approach(db, body.approach_id, body.new_name, body.creative_codes, body.description)
+    audit(db, "approach:split", body.model_dump(), user=user)
+    return res
+
+
+class CategoryIn(BaseModel):
+    name: str
+    parent_id: int | None = None
+
+
+@router.post("/approach-categories")
+def create_category(body: CategoryIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    c = ApproachCategory(name=body.name, parent_id=body.parent_id)
+    db.add(c)
+    db.flush()
+    return {"id": c.id, "name": c.name}
+
+
+@router.post("/approach-categories/merge")
+def merge_categories(body: MergeIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    return {"moved": appr.merge_categories(db, body.source_id, body.target_id)}
+
+
+# ---------------- База знаний и память ----------------
+
+@router.get("/knowledge")
+def list_kb(q: str = "", kind: str | None = None, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    if q:
+        return {"results": kb.search_kb(db, q, kinds=[kind] if kind else None, limit=30)}
+    qs = db.query(KnowledgeEntry).filter(KnowledgeEntry.status == "active")
+    if kind:
+        qs = qs.filter(KnowledgeEntry.kind == kind)
+    return {"results": [kb.kb_dict(e) for e in qs.order_by(KnowledgeEntry.updated_at.desc()).limit(300)]}
+
+
+class KBIn(BaseModel):
+    kind: str
+    title: str
+    body: str
+    source_type: str = "user"
+    source_ref: str = ""
+    verified: bool = False
+    tags: list[str] = []
+
+
+@router.post("/knowledge")
+def add_kb(body: KBIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        e = kb.add_entry(db, **body.model_dump(), created_by="user")
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    audit(db, "kb:create", {"id": e.id, "title": e.title}, user=user)
+    return kb.kb_dict(e)
+
+
+class KBPatch(BaseModel):
+    kind: str | None = None
+    title: str | None = None
+    body: str | None = None
+    source_type: str | None = None
+    source_ref: str | None = None
+    verified: bool | None = None
+    tags: list[str] | None = None
+
+
+@router.patch("/knowledge/{entry_id}")
+def patch_kb(entry_id: int, body: KBPatch, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    e = db.get(KnowledgeEntry, entry_id) or _404("Запись")
+    kb.update_entry(db, e, **body.model_dump())
+    audit(db, "kb:update", {"id": entry_id}, user=user)
+    return kb.kb_dict(e)
+
+
+@router.delete("/knowledge/{entry_id}")
+def delete_kb(entry_id: int, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    e = db.get(KnowledgeEntry, entry_id) or _404("Запись")
+    e.status = "deleted"
+    audit(db, "kb:delete", {"id": entry_id, "title": e.title}, user=user)
+    return {"ok": True}
+
+
+@router.get("/memory")
+def list_memory(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    items = db.query(MemoryItem).filter(MemoryItem.status != "rejected").order_by(MemoryItem.id.desc()).all()
+    return {"categories": kb.MEMORY_CATEGORIES, "items": [kb.memory_dict(i) for i in items]}
+
+
+class MemoryIn(BaseModel):
+    content: str
+    category: str | None = None
+
+
+@router.post("/memory")
+def add_memory(body: MemoryIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    res = kb.propose_memory(db, body.content, user_id=user.id, category=body.category)
+    if res.get("pending_id"):  # запись, созданная пользователем вручную, подтверждается сразу
+        kb.confirm_memory(db, res["pending_id"], True)
+        res.update({"saved": True, "note": "Сохранено"})
+    return res
+
+
+class MemoryConfirmIn(BaseModel):
+    approve: bool = True
+    content: str | None = None
+    category: str | None = None
+
+
+@router.post("/memory/{item_id}/confirm")
+def confirm_memory(item_id: int, body: MemoryConfirmIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        i = kb.confirm_memory(db, item_id, body.approve, body.content, body.category)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit(db, "memory:confirm", {"id": item_id, "approve": body.approve}, user=user)
+    return kb.memory_dict(i)
+
+
+@router.delete("/memory/{item_id}")
+def delete_memory(item_id: int, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    i = db.get(MemoryItem, item_id) or _404("Запись")
+    i.status = "rejected"
+    audit(db, "memory:delete", {"id": item_id}, user=user)
+    return {"ok": True}
+
+
+# ---------------- Лендинги ----------------
+
+@router.get("/landings")
+def list_landings(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return {"results": [ld.landing_dict(l) for l in db.query(Landing).order_by(Landing.created_at.desc())]}
+
+
+@router.post("/landings")
+async def create_landing(name: str = Form(...), url: str = Form(""), geo: str = Form(""), language: str = Form(""),
+                         page_type: str = Form(""), offer: str = Form(""), html_file: UploadFile | None = File(None),
+                         fetch_now: bool = Form(True), db: Session = Depends(get_db), user: User = Depends(buyer)):
+    html = (await html_file.read()).decode("utf-8", errors="replace") if html_file is not None and html_file.filename else None
+    try:
+        l, lv = ld.create_landing(db, name=name, url=url or None, html=html, geo=geo or None, language=language or None,
+                                  page_type=page_type or None, offer=offer or None)
+        out: dict[str, Any] = {"landing": ld.landing_dict(l)}
+        if url and fetch_now and not html:
+            try:
+                out["refresh"] = ld.refresh_from_url(db, l)
+            except Exception as e:  # noqa: BLE001
+                out["fetch_error"] = str(e)[:300]
+        db.refresh(l)
+        if l.versions:
+            out["analysis"] = ld.analyze_version(db, l, l.versions[-1])
+    except ld.LandingError as e:
+        raise HTTPException(400, str(e))
+    audit(db, "landing:create", {"code": l.code, "url": url}, user=user)
+    return out
+
+
+@router.post("/landings/{code}/html")
+async def landing_new_html(code: str, html_file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(buyer)):
+    l = db.query(Landing).filter_by(code=code).first() or _404("Лендинг")
+    html = (await html_file.read()).decode("utf-8", errors="replace")
+    lv, created = ld.snapshot(db, l, html, source="html")
+    return {"version": lv.version, "new_version": created, "analysis": ld.analyze_version(db, l, lv)}
+
+
+class LandingAnalyzeIn(BaseModel):
+    refresh: bool = False
+    creative_code: str | None = None
+
+
+@router.post("/landings/{code}/analyze")
+def analyze_landing(code: str, body: LandingAnalyzeIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    return call(db, user, "analyze_landing", {"code": code, **body.model_dump()})
+
+
+@router.get("/landings/{code}")
+def get_landing(code: str, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    l = db.query(Landing).filter_by(code=code).first() or _404("Лендинг")
+    d = ld.landing_dict(l, full=True)
+    d["statistics"] = stats.landing_stats(db, code)
+    return d
+
+
+@router.get("/landings/{code}/versions/{version}/html")
+def landing_html(code: str, version: int, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    l = db.query(Landing).filter_by(code=code).first() or _404("Лендинг")
+    v = next((x for x in l.versions if x.version == version), None) or _404("Версия")
+    return FileResponse(v.html_path, media_type="text/plain; charset=utf-8")  # отдаём как текст: внешний HTML не исполняется
+
+
+class CompareLandingsIn(BaseModel):
+    a: str
+    b: str
+
+
+@router.post("/landings/compare")
+def compare_landings(body: CompareLandingsIn, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return call(db, user, "compare_landings", body.model_dump())
+
+
+# ---------------- Статистика ----------------
+
+@router.post("/stats/import")
+async def import_stats(file: UploadFile = File(...), source: str = Form(...), is_test: bool = Form(False),
+                       db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        res = stats.import_csv(db, await file.read(), source=source, filename=file.filename or "upload.csv", is_test=is_test)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit(db, "stats:import", {"source": source, "rows": res["rows"], "file": file.filename}, user=user)
+    return res
+
+
+@router.get("/stats/batches")
+def batches(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return [{"id": b.id, "source": b.source, "filename": b.filename, "rows": b.rows, "is_test": b.is_test,
+             "created_at": b.created_at.isoformat()} for b in db.query(ImportBatch).order_by(ImportBatch.id.desc())]
+
+
+@router.delete("/stats/batches/{batch_id}")
+def delete_batch(batch_id: int, confirm: bool = Query(False), db: Session = Depends(get_db), user: User = Depends(admin)):
+    b = db.get(ImportBatch, batch_id) or _404("Импорт")
+    if not confirm:
+        return {"requires_confirmation": True, "note": f"Будет удалено {b.rows} строк статистики ({b.filename}). Повторите с confirm=true."}
+    db.query(StatRow).filter_by(batch_id=batch_id).delete()
+    db.delete(b)
+    audit(db, "stats:delete_batch", {"id": batch_id, "rows": b.rows}, user=user)
+    return {"deleted": True}
+
+
+@router.get("/stats/grouped")
+def grouped(by: str = "creative", geo: str | None = None, days: int | None = None, db: Session = Depends(get_db),
+            user: User = Depends(viewer)):
+    return stats.grouped(db, by=by, geo=geo, date_from=date.today() - timedelta(days=days) if days else None)
+
+
+@router.get("/stats/ranking")
+def ranking(primary: str | None = None, geo: str | None = None, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return stats.rank_creatives(db, primary=primary, geo=geo)
+
+
+class StatSettingsIn(BaseModel):
+    primary_metric: str | None = None
+    conversion_source: str | None = None
+
+
+@router.get("/stats/settings")
+def get_stat_settings(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return {"primary_metric": stats.get_primary_metric(db), "conversion_source": stats.conversion_source(db),
+            "primary_options": {k: v[0] for k, v in stats.PRIMARY_METRICS.items()}}
+
+
+@router.post("/stats/settings")
+def set_stat_settings(body: StatSettingsIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    from ..models import AppSetting
+    if body.primary_metric:
+        stats.set_primary_metric(db, body.primary_metric)
+    if body.conversion_source in {"tracker", "affiliate", "meta"}:
+        db.merge(AppSetting(key="conversion_source", value=body.conversion_source))
+    return get_stat_settings(db, user)
+
+
+@router.get("/stats/admap")
+def admap(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return [{"ad_id": m.ad_id, "creative_code": m.creative_code, "landing_code": m.landing_code, "method": m.method,
+             "confirmed": m.confirmed} for m in db.query(AdCreativeMap).order_by(AdCreativeMap.confirmed, AdCreativeMap.ad_id)]
+
+
+class AdMapIn(BaseModel):
+    ad_id: str
+    creative_code: str | None = None
+    landing_code: str | None = None
+    confirmed: bool = True
+
+
+@router.post("/stats/admap")
+def set_admap(body: AdMapIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    m = db.query(AdCreativeMap).filter_by(ad_id=body.ad_id).first() or AdCreativeMap(ad_id=body.ad_id)
+    m.creative_code, m.landing_code, m.confirmed, m.method = body.creative_code, body.landing_code, body.confirmed, "manual"
+    db.add(m)
+    audit(db, "stats:admap", body.model_dump(), user=user)
+    return {"ok": True}
+
+
+@router.post("/stats/admap/confirm-all")
+def confirm_admap(db: Session = Depends(get_db), user: User = Depends(buyer)):
+    n = db.query(AdCreativeMap).filter_by(confirmed=False).update({"confirmed": True})
+    audit(db, "stats:admap_confirm_all", {"count": n}, user=user)
+    return {"confirmed": n}
+
+
+# ---------------- WEEEK ----------------
+
+@router.get("/weeek/status")
+def weeek_status(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return weeek.status(db)
+
+
+@router.get("/weeek/tree")
+def weeek_tree(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    try:
+        api = weeek.client(db)
+        return {"test_mode": api.is_test, "projects": weeek.board_tree(db),
+                "members": [{"id": str(m.get("id")), "name": weeek.member_name(m)} for m in api.members()]}
+    except weeek.WeeekError as e:
+        raise HTTPException(502, str(e))
+
+
+class ImportTasksIn(BaseModel):
+    project_id: str | None = None
+    board_id: str | None = None
+
+
+@router.post("/weeek/import")
+def weeek_import(body: ImportTasksIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        res = weeek.import_tasks(db, project_id=body.project_id, board_id=body.board_id)
+    except weeek.WeeekError as e:
+        raise HTTPException(502, str(e))
+    audit(db, "weeek:import", {**body.model_dump(), **res}, user=user)
+    return res
+
+
+@router.get("/weeek/tasks")
+def weeek_tasks(q: str = "", db: Session = Depends(get_db), user: User = Depends(viewer)):
+    qs = db.query(WeeekTask)
+    if q:
+        qs = qs.filter(WeeekTask.title.ilike(f"%{q}%"))
+    return [{"id": t.weeek_id, "title": t.title, "column_id": t.column_id, "assignees": t.assignees, "due": t.due,
+             "completed": t.completed, "by_agent": t.created_by_agent, "is_test": t.is_test}
+            for t in qs.order_by(WeeekTask.id.desc()).limit(300)]
+
+
+@router.post("/weeek/templates/build")
+def build_templates(db: Session = Depends(get_db), user: User = Depends(buyer)):
+    return tk.build_templates(db)
+
+
+@router.get("/weeek/templates")
+def list_templates(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return [{"id": t.id, "name": t.name, "kind": t.kind, "title_pattern": t.title_pattern, "sections": t.sections,
+             "body": t.body, "notes": t.notes, "status": t.status, "sources": len(t.source_task_ids or [])}
+            for t in db.query(TaskTemplate).filter(TaskTemplate.status != "rejected").order_by(TaskTemplate.id.desc())]
+
+
+class TemplatePatch(BaseModel):
+    name: str | None = None
+    kind: str | None = None
+    title_pattern: str | None = None
+    sections: list[str] | None = None
+    body: str | None = None
+    status: str | None = Field(None, pattern="^(draft|approved|rejected)$")
+
+
+@router.patch("/weeek/templates/{tid}")
+def patch_template(tid: int, body: TemplatePatch, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    t = db.get(TaskTemplate, tid) or _404("Шаблон")
+    for k, v in body.model_dump(exclude_none=True).items():
+        setattr(t, k, v)
+    audit(db, "template:update", {"id": tid, **body.model_dump(exclude_none=True)}, user=user)
+    return {"ok": True, "status": t.status}
+
+
+@router.get("/weeek/rules")
+def list_rules(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return [{c.name: getattr(r, c.name) for c in AssignmentRule.__table__.columns} for r in db.query(AssignmentRule).all()]
+
+
+class RuleIn(BaseModel):
+    task_kind: str = "*"
+    geo: str = "*"
+    format: str = "*"
+    assignee_weeek_id: str
+    assignee_name: str
+    project_id: str | None = None
+    board_id: str | None = None
+    column_id: str | None = None
+    default_days: int = 3
+    priority: int = 0
+    auto_create: bool = False
+
+
+@router.post("/weeek/rules")
+def add_rule(body: RuleIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    r = AssignmentRule(**body.model_dump())
+    db.add(r)
+    db.flush()
+    audit(db, "rule:create", body.model_dump(), user=user)
+    return {"id": r.id}
+
+
+@router.delete("/weeek/rules/{rid}")
+def del_rule(rid: int, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    db.delete(db.get(AssignmentRule, rid) or _404("Правило"))
+    audit(db, "rule:delete", {"id": rid}, user=user)
+    return {"ok": True}
+
+
+class PrepareTaskIn(BaseModel):
+    request: str
+    kind: str | None = None
+    landing_code: str | None = None
+    geo: str | None = None
+    count: int | None = None
+    format: str | None = None
+    approach_id: int | None = None
+
+
+@router.post("/tasks/prepare")
+def prepare_task(body: PrepareTaskIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    if body.kind in {"landing", "landing_fix"} or body.landing_code:
+        return call(db, user, "prepare_landing_task", {"request": body.request, "landing_code": body.landing_code})
+    args = {k: v for k, v in body.model_dump(exclude={"kind", "landing_code"}).items() if v is not None}
+    return call(db, user, "prepare_creative_task", args)
+
+
+@router.get("/tasks/drafts")
+def drafts(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return [{"id": d.id, "kind": d.kind, "title": d.payload.get("title"), "status": d.status, "weeek_task_id": d.weeek_task_id,
+             "weeek_url": d.weeek_url, "is_test": d.is_test, "created_at": d.created_at.isoformat(), "error": d.error}
+            for d in db.query(TaskDraft).order_by(TaskDraft.id.desc()).limit(100)]
+
+
+@router.get("/tasks/drafts/{did}")
+def draft(did: int, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    d = db.get(TaskDraft, did) or _404("Черновик")
+    return {"id": d.id, "kind": d.kind, "request": d.request_text, "payload": d.payload, "status": d.status,
+            "weeek_task_id": d.weeek_task_id, "weeek_url": d.weeek_url, "is_test": d.is_test}
+
+
+class CreateTaskIn(BaseModel):
+    assignee_id: str | None = None
+    assignee_name: str | None = None
+    project_id: str | None = None
+    column_id: str | None = None
+    due: str | None = None
+    title: str | None = None
+    description: str | None = None
+
+
+@router.post("/tasks/drafts/{did}/create")
+def create_task(did: int, body: CreateTaskIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    d = db.get(TaskDraft, did) or _404("Черновик")
+    if body.description:
+        d.payload = {**d.payload, "description": body.description}
+    try:
+        return call(db, user, "create_weeek_task", {"draft_id": did, **body.model_dump(exclude={"description"})})
+    except HTTPException:
+        raise
+
+
+# ---------------- Эксперименты ----------------
+
+@router.get("/experiments")
+def list_experiments(geo: str | None = None, q: str | None = None, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return exps.history(db, geo=geo, query=q)
+
+
+class ExperimentIn(BaseModel):
+    hypothesis: str
+    geo: str | None = None
+    approach_id: int | None = None
+    creative_code: str | None = None
+    creative_version: int | None = None
+    landing_code: str | None = None
+    landing_version: int | None = None
+    campaign_structure: str = ""
+    launch_conditions: str = ""
+    primary_metric: str = "cpa_ftd"
+    secondary_metrics: list[str] = []
+    planned_sample: str = ""
+    save: bool = False
+
+
+@router.post("/experiments")
+def prepare_experiment(body: ExperimentIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    return exps.prepare(db, **body.model_dump())
+
+
+class ExperimentPatch(BaseModel):
+    status: str | None = None
+    result: str | None = None
+    conclusion: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+
+
+@router.patch("/experiments/{code}")
+def patch_experiment(code: str, body: ExperimentPatch, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        e = exps.update(db, code, **body.model_dump())
+    except ValueError as ex:
+        raise HTTPException(404, str(ex))
+    audit(db, "experiment:update", {"code": code, **body.model_dump(exclude_none=True)}, user=user)
+    return exps.experiment_dict(e)
+
+
+# ---------------- Агент ----------------
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=20000)
+    conversation_id: int | None = None
+
+
+@router.post("/agent/chat")
+def chat(body: ChatIn, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return agent.chat(db, user, body.message, conversation_id=body.conversation_id)
+
+
+@router.get("/agent/conversations")
+def conversations(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    qs = db.query(Conversation)
+    if user.role != "admin":
+        qs = qs.filter(Conversation.user_id == user.id)
+    return [{"id": c.id, "title": c.title, "channel": c.channel, "created_at": c.created_at.isoformat()}
+            for c in qs.order_by(Conversation.id.desc()).limit(100)]
+
+
+@router.get("/agent/conversations/{cid}")
+def conversation(cid: int, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    c = db.get(Conversation, cid) or _404("Диалог")
+    if user.role != "admin" and c.user_id != user.id:
+        raise HTTPException(403, "Чужой диалог")
+    return agent.conversation_messages(db, cid)
+
+
+class ModeIn(BaseModel):
+    mode: str
+
+
+@router.get("/agent/mode")
+def get_mode(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return {"mode": agent.get_mode(db), "modes": T.MODES}
+
+
+@router.post("/agent/mode")
+def set_mode(body: ModeIn, db: Session = Depends(get_db), user: User = Depends(admin)):
+    try:
+        agent.set_mode(db, body.mode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit(db, "agent:mode", body.model_dump(), user=user)
+    return {"mode": body.mode}
+
+
+@router.get("/agent/tools")
+def tools(user: User = Depends(viewer)):
+    return [{"name": t.name, "description": t.description, "class": t.action_class, "min_role": t.min_role}
+            for t in sorted(T.REGISTRY.values(), key=lambda t: t.name)]
+
+
+@router.get("/agent/pending")
+def pending(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return [{"id": p.id, "tool": p.tool, "summary": p.summary, "params": p.params, "status": p.status,
+             "result": p.result, "created_at": p.created_at.isoformat()}
+            for p in db.query(PendingAction).order_by(PendingAction.id.desc()).limit(50)]
+
+
+class DecisionIn(BaseModel):
+    approve: bool
+
+
+@router.post("/agent/pending/{pid}")
+def decide(pid: int, body: DecisionIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    p = db.get(PendingAction, pid) or _404("Действие")
+    if not body.approve:
+        p.status = "rejected"
+        audit(db, f"reject:{p.tool}", p.params, user=user)
+        return {"status": "rejected"}
+    try:
+        return {"status": "executed", "result": T.execute_pending(db, p, user)}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e))
+
+
+@router.get("/team/workload")
+def team_workload(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return call(db, user, "get_team_workload", {})
+
+
+@router.get("/reports/daily")
+def daily(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return T.daily_report(db)
+
+
+def _404(what: str):
+    raise HTTPException(404, f"{what} не найден")

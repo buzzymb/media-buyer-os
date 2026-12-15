@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media Buyer OS — Brain</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="login" class="login hidden">
+  <div class="login-box">
+    <div class="logo">MEDIA BUYER <b>BRAIN</b></div>
+    <p class="muted">Введите персональный токен доступа. Токен выдаёт администратор; токен администратора задаётся в .env (ADMIN_TOKEN).</p>
+    <input id="token" type="password" placeholder="Токен доступа" autocomplete="off">
+    <button id="loginBtn">Войти</button>
+    <div id="loginErr" class="err"></div>
+  </div>
+</div>
+<div id="app" class="hidden">
+  <aside>
+    <div class="logo">MB<b>BRAIN</b></div>
+    <nav id="nav"></nav>
+    <div class="side-foot" id="sideFoot"></div>
+  </aside>
+  <main>
+    <div id="banner"></div>
+    <div id="view"></div>
+  </main>
+</div>
+<div id="modal" class="modal hidden"><div class="modal-box"><button class="x" onclick="closeModal()">×</button><div id="modalBody"></div></div></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
