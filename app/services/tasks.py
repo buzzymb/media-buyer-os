@@ -41,6 +41,9 @@ DEFAULT_SECTIONS = {
 }
 
 
+MISSING_RU = {"geo": "GEO", "approach": "подход", "assignee": "исполнитель", "project_id": "проект WEEEK",
+              "column_id": "колонка WEEEK", "landing_code": "код ленда", "format": "формат"}
+
 def task_kind(text: str) -> str:
     t = text.lower()
     for kind, words in KIND_RULES:
@@ -358,7 +361,7 @@ def prepare_creative_task(db: Session, request: str, *, user_id: int | None = No
     missing = [k for k in ("geo", "approach", "assignee", "project_id", "column_id") if not payload.get(k)]
     return {"draft_id": draft.id, "payload": payload, "steps": steps, "missing": missing,
             "next": "Проверьте черновик и подтвердите создание задачи в WEEEK" + (
-                f". Не хватает: {', '.join(missing)}" if missing else "")}
+                f". Не хватает: {', '.join(MISSING_RU.get(x, x) for x in missing)}" if missing else "")}
 
 
 def prepare_landing_task(db: Session, request: str, *, user_id: int | None = None, overrides: dict | None = None,
@@ -409,7 +412,7 @@ def prepare_landing_task(db: Session, request: str, *, user_id: int | None = Non
     db.flush()
     missing = [k for k in ("landing", "assignee", "project_id", "column_id") if not payload.get(k)]
     return {"draft_id": draft.id, "payload": payload, "missing": missing,
-            "next": "Проверьте черновик и подтвердите создание задачи" + (f". Не хватает: {', '.join(missing)}" if missing else "")}
+            "next": "Проверьте черновик и подтвердите создание задачи" + (f". Не хватает: {', '.join(MISSING_RU.get(x, x) for x in missing)}" if missing else "")}
 
 
 def render_description(p: dict) -> str:

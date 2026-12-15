@@ -164,7 +164,7 @@ def _chat_llm(db: Session, ctx: T.ToolContext, conv: Conversation, message: str)
 # ---------------- Детерминированный маршрутизатор (без LLM) ----------------
 
 CODE_RE = re.compile(r"\b[A-Z]{2}_\d{2,4}(?:_v\d+)?\b")
-LP_RE = re.compile(r"\bLP_[A-Z]{2}_\d{3}\b")
+LP_RE = re.compile(r"\bLP_(?:[A-Z]{2}_)?\d{3}\b")
 
 
 EXP_RE = re.compile(r"\bEXP-\d{4}\b", re.I)
@@ -203,6 +203,25 @@ def _geo(m: str, low: str) -> str | None:
     return None
 
 
+def _landing_status(db: Session) -> str:
+    from ..services import monitor
+    items = monitor.overview(db)
+    if not items:
+        return "Лендов пока нет. Добавь их в разделе «Лендинги»."
+    lines = ["Состояние лендов (последняя автопроверка):"]
+    for it in items:
+        c = it["last"]
+        if not c:
+            lines.append(f"• {it['code']}: ещё не проверялся")
+        elif c["ok"]:
+            t = f", {c['load_time_sec']:.1f} с" if c.get("load_time_sec") else ""
+            lines.append(f"• {it['code']}: ✅ работает{t}")
+        else:
+            lines.append(f"• {it['code']}: ⚠ {'; '.join(c['alerts'][:2]) or 'есть проблемы'}")
+    lines.append("Проверить конкретный прямо сейчас: «проверь LP_BR_001».")
+    return "\n".join(lines)
+
+
 def route(message: str) -> tuple[str, dict] | None:
     m = message.strip()
     low = m.lower()
@@ -233,8 +252,11 @@ def route(message: str) -> tuple[str, dict] | None:
             return "compare_landings", {"a": lps[0], "b": lps[1]}
         if len(codes) >= 2:
             return "compare_creatives", {"codes": codes[:10]}
+        return "hint", {"text": "Чтобы сравнить, назови два кода: креативы вида BR_101 и BR_102, или ленды вида LP_BR_001 и LP_BR_002."}
     if lps and re.search(r"провер|жив|работает ли|открывается", low) and not re.search(r"проанализ|анализ", low):
         return "check_landing_now", {"code": lps[0]}
+    if not lps and "ленд" in low and re.search(r"провер|жив|работает ли|открывается", low):
+        return "get_landing_monitor", {}
     if lps and re.search(r"проанализ|анализ", low):
         return "analyze_landing", {"code": lps[0], "refresh": "обнов" in low}
     if codes and re.search(r"проанализ|анализ|разбер", low):
@@ -378,6 +400,10 @@ def _chat_router(db: Session, ctx: T.ToolContext, conv: Conversation, message: s
     if name == "help":
         _save(db, conv, "assistant", HELP, HELP)
         return {"conversation_id": conv.id, "reply": HELP, "tool_calls": [], "mode": ctx.mode, "engine": "router"}
+    if name in ("hint", "get_landing_monitor"):
+        reply = args.get("text") if name == "hint" else _landing_status(db)
+        _save(db, conv, "assistant", reply, reply)
+        return {"conversation_id": conv.id, "reply": reply, "tool_calls": [], "mode": ctx.mode, "engine": "router"}
     out = T.run_tool(ctx, name, args)
     reply = _fmt(name, out)
     calls = [{"tool": name, "input": args, "status": "error" if "error" in out else out.get("status", "ok")}]

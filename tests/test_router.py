@@ -16,3 +16,10 @@ def test_router_replies_are_human(client):
     for msg in ["мои задачи", "сводка", "что сделать сегодня", "рейтинг лендов", "воронка", "кто чем занят", "помощь", "абракадабра"]:
         j = client.post("/api/agent/chat", json={"message": msg}).json()
         assert j["reply"] and not j["reply"].lstrip().startswith("{"), (msg, j["reply"][:200])
+
+
+def test_router_hints_for_incomplete_commands():
+    from app.agent.core import route
+    assert route("сравни что-нибудь")[0] == "hint"
+    assert route("проверь ленды")[0] == "get_landing_monitor"
+    assert route("проверь LP_001")[0] == "check_landing_now"
