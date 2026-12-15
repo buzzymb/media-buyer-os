@@ -342,7 +342,7 @@ VIEWS.cranalytics = async (v) => {
   const s = await api("/stats/settings");
   v.innerHTML = `<h1>Creative Analytics</h1><div class="row">Основная метрика <select id="pm">${Object.entries(s.primary_options).map(([k, n]) => `<option value="${k}" ${k === s.primary_metric ? "selected" : ""}>${n}</option>`).join("")}</select>
   Источник конверсий <select id="cs">${["tracker", "affiliate", "meta"].map((k) => `<option ${k === s.conversion_source ? "selected" : ""}>${k}</option>`).join("")}</select>
-  <input id="rgeo" placeholder="GEO" size="4"><button id="rgo">Обновить</button><button class="sec" id="imp">Импорт CSV</button><button class="sec" id="map">Сопоставление объявлений</button></div>
+  <input id="rgeo" placeholder="GEO" size="4"><button id="rgo">Обновить</button><button id="imp">Загрузить отчёт (AIO, Meta…)</button><button class="sec" id="map">Сопоставление объявлений</button></div>
   <div id="rk"></div>`;
   const load = async () => {
     await api("/stats/settings", {body: {primary_metric: $("#pm").value, conversion_source: $("#cs").value}});
