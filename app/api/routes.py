@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, true as sa_true
 from sqlalchemy.orm import Session
 
 from .. import llm
@@ -104,7 +104,7 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(viewer)):
     return {
         "report": rep, "insights": [kb.kb_dict(e) for e in insights],
         "active_tasks": [{"id": t.weeek_id, "title": t.title, "due": t.due, "is_test": t.is_test}
-                         for t in db.query(WeeekTask).filter_by(completed=False).order_by(WeeekTask.id.desc()).limit(10)],
+                         for t in db.query(WeeekTask).filter_by(completed=False).filter(WeeekTask.is_test.is_(False) if settings.weeek_live else sa_true()).order_by(WeeekTask.id.desc()).limit(10)],
         "recent_creatives": [cr.creative_dict(c) for c in ready],
         "experiments": [exps.experiment_dict(e) for e in db.query(Experiment).order_by(Experiment.created_at.desc()).limit(6)],
         "counts": {"creatives": db.query(func.count(Creative.id)).scalar(), "approaches": db.query(func.count(Approach.id)).scalar(),
@@ -720,6 +720,8 @@ def weeek_import(body: ImportTasksIn, db: Session = Depends(get_db), user: User 
 @router.get("/weeek/tasks")
 def weeek_tasks(q: str = "", db: Session = Depends(get_db), user: User = Depends(viewer)):
     qs = db.query(WeeekTask)
+    if settings.weeek_live:
+        qs = qs.filter(WeeekTask.is_test.is_(False))
     if q:
         qs = qs.filter(WeeekTask.title.ilike(f"%{q}%"))
     return [{"id": t.weeek_id, "title": t.title, "column_id": t.column_id, "assignees": t.assignees, "due": t.due,

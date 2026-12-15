@@ -82,7 +82,10 @@ TEMPLATE_SCHEMA = {
 
 def build_templates(db: Session) -> dict:
     """Проанализировать импортированные задачи и подготовить ЧЕРНОВИКИ шаблонов (сохраняются после проверки пользователем)."""
-    tasks = db.query(WeeekTask).all()
+    q = db.query(WeeekTask)
+    if settings.weeek_live:
+        q = q.filter(WeeekTask.is_test.is_(False))
+    tasks = q.all()
     if not tasks:
         return {"created": 0, "note": "Сначала импортируйте задачи WEEEK"}
     groups: dict[str, list[WeeekTask]] = {}

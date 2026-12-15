@@ -113,8 +113,8 @@ class LiveWeeek:
         out: list[dict] = []
         for page in range(max_pages):
             params = {"projectId": project_id, "boardId": board_id, "boardColumnId": column_id,
-                      "perPage": per_page, "offset": page * per_page, "all": "true" if completed is None else None,
-                      "completed": None if completed is None else str(completed).lower()}
+                      "perPage": per_page, "offset": page * per_page, "all": 1 if completed is None else None,
+                      "completed": None if completed is None else int(bool(completed))}
             data = self._req("tasks", params=params)
             items = _pick(data, "tasks", "data") or []
             out.extend(items)

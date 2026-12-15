@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..models import (Approach, Creative, Experiment, Landing, PendingAction, TaskDraft, User, WeeekTask)
 from ..security import audit, has_role
 from ..services import (approaches as appr, compare as cmp, creatives as cr, experiments as exps, knowledge as kb,
@@ -556,7 +557,10 @@ def _update_task(ctx, a: UpdateTaskIn):
 def _workload(ctx, a):
     today = date.today().isoformat()
     per: dict[str, dict] = {}
-    for t in ctx.db.query(WeeekTask).all():
+    q = ctx.db.query(WeeekTask)
+    if settings.weeek_live:
+        q = q.filter(WeeekTask.is_test.is_(False))
+    for t in q.all():
         for who in t.assignees or ["(не назначено)"]:
             p = per.setdefault(who, {"active": 0, "overdue": 0, "completed": 0})
             if t.completed:
