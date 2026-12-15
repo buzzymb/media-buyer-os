@@ -102,18 +102,41 @@ def detect_mapping(headers: list[str]) -> dict:
     return mapping
 
 
+def _row_key(*parts) -> tuple:
+    return tuple(str(p).strip().lower() if p not in (None, "") else "" for p in parts)
+
+
+def _read_xlsx(content: bytes):
+    """Первый лист Excel → (заголовки, строки-словари). Ищем строку заголовков среди первых 15 строк."""
+    from openpyxl import load_workbook
+
+    ws = load_workbook(io.BytesIO(content), read_only=True, data_only=True).worksheets[0]
+    rows = [["" if v is None else (v.isoformat() if hasattr(v, "isoformat") else str(v)) for v in r] for r in ws.iter_rows(values_only=True)]
+    hdr_i = 0
+    for i, r in enumerate(rows[:15]):
+        if len(detect_mapping([c for c in r if c])) >= 2:
+            hdr_i = i
+            break
+    headers = [h.strip() for h in rows[hdr_i]] if rows else []
+    data = [dict(zip(headers, r)) for r in rows[hdr_i + 1:] if any(c.strip() for c in r)]
+    return headers, data
+
+
 def import_csv(db: Session, content: bytes | str, *, source: str, filename: str = "upload.csv",
                mapping: dict | None = None, is_test: bool = False) -> dict:
     if source not in SOURCES:
         raise ValueError(f"source должен быть одним из {sorted(SOURCES)}")
-    text = content.decode("utf-8-sig", errors="replace") if isinstance(content, bytes) else content
-    sample = text[:4096]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
-    except csv.Error:
-        dialect = csv.excel
-    reader = csv.DictReader(io.StringIO(text), dialect=dialect)
-    headers = reader.fieldnames or []
+    if isinstance(content, bytes) and (content[:2] == b"PK" or filename.lower().endswith((".xlsx", ".xlsm"))):
+        headers, reader = _read_xlsx(content)
+    else:
+        text = content.decode("utf-8-sig", errors="replace") if isinstance(content, bytes) else content
+        sample = text[:4096]
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+        except csv.Error:
+            dialect = csv.excel
+        reader = csv.DictReader(io.StringIO(text), dialect=dialect)
+        headers = reader.fieldnames or []
     m = {**detect_mapping(headers), **(mapping or {})}
     if not any(k in m for k in ("ad_id", "ad_name", "creative_code", "landing_code")):
         raise ValueError("Не найдено ни одного идентификатора (ad_id / ad_name / creative_code / landing_code). "
@@ -121,9 +144,13 @@ def import_csv(db: Session, content: bytes | str, *, source: str, filename: str 
     batch = ImportBatch(source=source, filename=filename, mapping=m, is_test=is_test)
     db.add(batch)
     db.flush()
-    n = 0
+    n = replaced = 0
     unknown_codes = set()
     known_codes = {c for (c,) in db.query(Creative.code).all()}
+    # Повторная загрузка того же отчёта не задваивает цифры: строка с тем же ключом из прошлых загрузок заменяется.
+    existing: dict[tuple, list[StatRow]] = {}
+    for r in db.query(StatRow).filter(StatRow.source == source, StatRow.is_test.is_(is_test), StatRow.batch_id != batch.id):
+        existing.setdefault(_row_key(r.day, r.campaign_id, r.adset_id, r.ad_id, r.ad_name, r.creative_code, r.landing_code, r.geo, r.device), []).append(r)
     for row in reader:
         metrics = {k: _num(row.get(m[k])) for k in BASE_METRICS if k in m}
         if not any(metrics.values()):
@@ -139,19 +166,24 @@ def import_csv(db: Session, content: bytes | str, *, source: str, filename: str 
             lcode = ml.group(1) if ml else None
         if code and code not in known_codes:
             unknown_codes.add(code)
-        db.add(StatRow(batch_id=batch.id, source=source, day=_date(row.get(m.get("day", ""))),
-                       account=row.get(m["account"]) if "account" in m else None,
-                       campaign_id=row.get(m["campaign_id"]) if "campaign_id" in m else None,
-                       adset_id=row.get(m["adset_id"]) if "adset_id" in m else None,
-                       ad_id=(row.get(m["ad_id"]) or "").strip() or None if "ad_id" in m else None,
-                       ad_name=ad_name, creative_code=code or None, landing_code=lcode or None,
-                       geo=(row.get(m["geo"]) or "").strip().upper()[:8] or None if "geo" in m else None,
-                       device=row.get(m["device"]) if "device" in m else None, metrics=metrics, is_test=is_test))
+        sr = StatRow(batch_id=batch.id, source=source, day=_date(row.get(m.get("day", ""))),
+                     account=row.get(m["account"]) if "account" in m else None,
+                     campaign_id=row.get(m["campaign_id"]) if "campaign_id" in m else None,
+                     adset_id=row.get(m["adset_id"]) if "adset_id" in m else None,
+                     ad_id=(row.get(m["ad_id"]) or "").strip() or None if "ad_id" in m else None,
+                     ad_name=ad_name, creative_code=code or None, landing_code=lcode or None,
+                     geo=(row.get(m["geo"]) or "").strip().upper()[:8] or None if "geo" in m else None,
+                     device=row.get(m["device"]) if "device" in m else None, metrics=metrics, is_test=is_test)
+        for old_row in existing.pop(_row_key(sr.day, sr.campaign_id, sr.adset_id, sr.ad_id, sr.ad_name, sr.creative_code,
+                                             sr.landing_code, sr.geo, sr.device), []):
+            db.delete(old_row)
+            replaced += 1
+        db.add(sr)
         n += 1
     batch.rows = n
     db.flush()
     auto = auto_map_ads(db)
-    return {"batch_id": batch.id, "rows": n, "mapping": m, "unknown_creative_codes": sorted(unknown_codes),
+    return {"batch_id": batch.id, "rows": n, "replaced": replaced, "mapping": m, "unknown_creative_codes": sorted(unknown_codes),
             "auto_mapped_ads": auto, "is_test": is_test}
 
 

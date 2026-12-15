@@ -357,10 +357,22 @@ VIEWS.cranalytics = async (v) => {
 };
 const catName = (c) => ({confirmed: "подтверждённый результат", promising: "перспективная гипотеза", insufficient: "недостаточно данных", failed: "неудачный тест", outdated: "устаревший результат", retest: "требуется повторная проверка"}[c] || c);
 function csvForm() {
-  modal(`<h1>Импорт статистики (CSV)</h1><p class="muted">Источники хранятся раздельно. Заголовки Meta Ads Manager, Keitaro/Binom и партнёрок распознаются автоматически. Креатив определяется по колонке кода, по ad_id (сопоставление) или по коду в названии объявления (например BR_041).</p>
-  <form id="cf" class="row"><input type="file" name="file" accept=".csv,.tsv,.txt" required><select name="source"><option value="meta">Meta</option><option value="tracker">Трекер</option><option value="affiliate">Партнёрка</option></select>
-  <label><input type="checkbox" name="is_test" value="true"> тестовые данные</label><button>Импорт</button></form><div id="cres"></div>`);
-  $("#cf").onsubmit = async (e) => { e.preventDefault(); try { const r = await api("/stats/import", {body: new FormData(e.target)}); $("#cres").innerHTML = `<pre>${esc(JSON.stringify(r, null, 1))}</pre>`; } catch (err) { $("#cres").innerHTML = errBox(err); } };
+  modal(`<h1>Загрузить отчёт со статистикой</h1>
+  <p>Подходит обычная выгрузка из интерфейса: <b>CSV или Excel</b>. Например, отчёт из AIO (кнопка «Экспорт/Скачать» в отчёте), из Meta Ads Manager или из партнёрки.</p>
+  <p class="small muted">Колонки распознаются сами. Креатив находится по коду в названии объявления (например BR_041) или по ID объявления. Если загрузить тот же отчёт ещё раз, цифры не задвоятся, а просто обновятся. Сохраняются только цифры (расход, клики, лиды, депозиты и т.п.), а имена, телефоны и почты лидов программа не берёт.</p>
+  <form id="cf" class="row"><input type="file" name="file" accept=".csv,.tsv,.txt,.xlsx" required><select name="source"><option value="tracker">Трекер (AIO)</option><option value="meta">Meta</option><option value="affiliate">Партнёрка</option></select>
+  <label><input type="checkbox" name="is_test" value="true"> это тестовые данные</label><button>Загрузить</button></form><div id="cres"></div>`);
+  $("#cf").onsubmit = async (e) => {
+    e.preventDefault(); const btn = $("#cf button"); btn.disabled = true; btn.textContent = "Загружаю…";
+    try {
+      const r = await api("/stats/import", {body: new FormData(e.target)});
+      const known = {day: "дата", ad_id: "ID объявления", ad_name: "название объявления", creative_code: "код креатива", landing_code: "лендинг", geo: "гео", campaign_id: "кампания", spend: "расход", clicks: "клики", leads: "лиды", registrations: "регистрации", ftd: "депозиты (FTD)", revenue: "доход", impressions: "показы"};
+      $("#cres").innerHTML = `<div class="banner">Готово! Загружено строк: <b>${r.rows}</b>${r.replaced ? `, обновлено старых: <b>${r.replaced}</b>` : ""}.</div>
+      <div class="small">Узнал колонки: ${Object.entries(r.mapping).map(([k, h]) => `${esc(known[k] || k)} ← «${esc(h)}»`).join(", ")}</div>
+      ${r.unknown_creative_codes?.length ? `<div class="small muted">Коды креативов, которых ещё нет в библиотеке: ${esc(r.unknown_creative_codes.join(", "))}</div>` : ""}`;
+    } catch (err) { $("#cres").innerHTML = errBox(err); }
+    btn.disabled = false; btn.textContent = "Загрузить";
+  };
 }
 async function adMapView() {
   const m = await api("/stats/admap");
