@@ -282,7 +282,7 @@ def grouped(db: Session, *, by: str = "creative", date_from: date | None = None,
         key = {"creative": code, "landing": lcode, "combo": f"{code}|{lcode}" if code and lcode else None,
                "approach": (c.approach.name if c and c.approach else None) if code else None,
                "format": (c.format if c else None), "geo": r.geo, "account": r.account, "device": r.device,
-               "version": f"{c.parent_id or c.id}:v{c.version}" if c else None, "all": "Всего",
+               "version": f"{c.parent_id or c.id}:v{c.version}" if c else None, "all": "Всего", "approach_geo": (f"{c.approach.name}|{r.geo}" if c and c.approach and r.geo else None),
                "source": r.source, "campaign": r.campaign_id}.get(by)
         if not key:
             unmapped[r.source] += (r.metrics or {}).get("spend", 0) + (r.metrics or {}).get("ftd", 0)

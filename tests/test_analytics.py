@@ -19,3 +19,27 @@ def test_landing_ranking_and_funnel():
         names = [s["key"] for s in f["steps"]]
         assert names[:2] == ["impressions", "link_clicks"] and "ftd" in names
         db.rollback()
+
+
+def test_recommendations_and_experiment_flow():
+    from datetime import date, timedelta
+    from app.db import SessionLocal
+    from app.services import experiments as exps, recommend
+    with SessionLocal() as db:
+        r = recommend.build(db, days=3650)
+        assert isinstance(r["items"], list)
+        for it in r["items"]:
+            assert it["title"] and it["why"] and it["priority"] in {"high", "medium", "low"}
+        if r["items"]:
+            rid = r["items"][0]["id"]
+            recommend.dismiss(db, rid)
+            assert rid not in {x["id"] for x in recommend.build(db, days=3650)["items"]}
+        out = exps.prepare(db, hypothesis="BR_101 лучше остальных", geo="BR", creative_code="BR_101", save=True)
+        code = out["experiment"]["code"]
+        exps.update(db, code, status="running")
+        e = exps.update(db, code, start_date=(date.today() - timedelta(days=400)).isoformat())
+        ev = exps.evaluate(db, code)
+        assert ev["verdict"]
+        done = exps.complete(db, code, "")
+        assert done.status == "completed" and done.conclusion
+        db.rollback()

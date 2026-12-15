@@ -17,7 +17,7 @@ from .. import llm
 from ..agent import core as agent
 from ..agent import tools as T
 from ..config import settings
-from ..services import aio, analysis_queue, monitor
+from ..services import aio, analysis_queue, monitor, recommend
 from ..db import get_db
 from ..models import (AdCreativeMap, Approach, ApproachCategory, ApproachClassification, AssignmentRule, AuditLog,
                       Conversation, Creative, Experiment, ImportBatch, KnowledgeEntry, Landing, MemoryItem,
@@ -1113,6 +1113,42 @@ class ExperimentPatch(BaseModel):
     conclusion: str | None = None
     start_date: str | None = None
     end_date: str | None = None
+
+
+@router.get("/experiments/{code}/evaluate")
+def evaluate_experiment(code: str, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    try:
+        return exps.evaluate(db, code)
+    except ValueError as ex:
+        raise HTTPException(404, str(ex))
+
+
+class CompleteIn(BaseModel):
+    conclusion: str = ""
+    save_to_kb: bool = True
+
+
+@router.post("/experiments/{code}/complete")
+def complete_experiment(code: str, body: CompleteIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        e = exps.complete(db, code, body.conclusion, save_to_kb=body.save_to_kb)
+    except ValueError as ex:
+        raise HTTPException(404, str(ex))
+    audit(db, "experiment:complete", {"code": code}, user=user)
+    db.commit()
+    return exps.experiment_dict(e)
+
+
+@router.get("/recommendations")
+def recommendations(days: int = 30, geo: str | None = None, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return recommend.build(db, days=days, geo=geo or None)
+
+
+@router.post("/recommendations/{rid}/dismiss")
+def dismiss_recommendation(rid: str, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    recommend.dismiss(db, rid)
+    db.commit()
+    return {"ok": True}
 
 
 @router.patch("/experiments/{code}")

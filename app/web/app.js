@@ -34,7 +34,7 @@ const SECTIONS = [
   ["БИБЛИОТЕКИ", null],
   ["creatives", "Creative Library"], ["approaches", "Approach Library"], ["landings", "Landing Library"], ["knowledge", "Knowledge Base"],
   ["АНАЛИТИКА", null],
-  ["cranalytics", "Рейтинг креативов"], ["lanalytics", "Рейтинг лендингов"], ["funnel", "Воронка"], ["experiments", "Experiments"], ["reports", "Reports"], ["aio", "AIO (трекер)"],
+  ["reco", "Рекомендации"], ["cranalytics", "Рейтинг креативов"], ["lanalytics", "Рейтинг лендингов"], ["funnel", "Воронка"], ["experiments", "Эксперименты"], ["reports", "Reports"], ["aio", "AIO (трекер)"],
   ["КОМАНДА", null],
   ["weeek", "WEEEK"], ["team", "Команда"], ["research", "Research", "этап 6"],
   ["СИСТЕМА", null],
@@ -79,6 +79,7 @@ VIEWS.home = async (v) => {
     ${[["Расход 7д", t.spend], ["Регистрации 7д", t.registrations], ["FTD 7д", t.ftd], ["Revenue 7д", t.revenue]].map(([l, x]) => `<div class="card kpi"><div class="v">${fmt(x)}</div><div class="l">${l}</div></div>`).join("")}
   </div>
   <div class="muted small" style="margin:6px 0">${esc(r.note)} Период: ${esc(r.period)}</div>
+  <h2>Что сделать сегодня <a class="small" href="#reco">все рекомендации →</a></h2><div id="homeReco"><span class="muted">…</span></div>
   <div class="grid g3">
     <div class="card"><h2>Аналитические выводы</h2>${d.insights.map((i) => `<div>${tag(i.epistemic_status, i.verified ? "t-ok" : "t-warn")} ${esc(i.title)}</div>`).join("") || "<span class='muted'>нет</span>"}</div>
     <div class="card"><h2>Активные задачи</h2>${d.active_tasks.map((t) => `<div class="tlink" onclick="openTask('${esc(t.id)}')">${testTag(t.is_test)}<span class="mono">${esc(t.id)}</span> ${esc(t.title)} <span class="muted">${esc(t.due ? String(t.due).slice(0, 10) : "")}</span></div>`).join("") || "<span class='muted'>нет</span>"}</div>
@@ -92,6 +93,7 @@ VIEWS.home = async (v) => {
   </div>
   <h2>Диалог с агентом</h2><div class="card mini-chat" id="miniChat"></div>`;
   chatWidget($("#miniChat"), true);
+  api("/recommendations?days=30").then((x) => { $("#homeReco").innerHTML = x.items.slice(0, 3).map(recoCard).join("") || "<span class='muted'>Пока нечего: загрузи статистику.</span>"; }).catch(() => { $("#homeReco").innerHTML = ""; });
 };
 
 // ---------------- Агент ----------------
@@ -563,18 +565,55 @@ function groupTable(r) {
   ${r.items.map((i) => `<tr><td class="mono">${esc(i.key)} ${testTag(i.has_test_data)}</td>${k.map((x) => `<td class="num">${fmt(i.metrics[x])}</td>`).join("")}</tr>`).join("") || "<tr><td class='muted' colspan=14>нет данных</td></tr>"}</table></div>
   ${r.unmapped_rows_note ? `<div class="small muted">${esc(r.unmapped_rows_note)}. Открой «Сопоставление объявлений» в рейтинге креативов.</div>` : ""}`;
 }
-VIEWS.experiments = async (v) => {
+const EXP_ST = {planned: ["запланирован", ""], running: ["идёт", "t-warn"], completed: ["завершён", "t-ok"], cancelled: ["отменён", ""]};
+VIEWS.experiments = async (v, tab) => {
+  tab = tab || "active";
   const r = await api("/experiments");
-  v.innerHTML = `<h1>Experiments</h1><div class="row"><button id="enew">+ Эксперимент</button></div><div class="card"><table><tr><th>ID</th><th>Гипотеза</th><th>GEO</th><th>Креатив</th><th>Лендинг</th><th>Метрика</th><th>Статус</th><th>Вывод</th></tr>
-  ${r.map((e) => `<tr><td class="mono">${esc(e.code)} ${e.is_retest ? tag("повтор", "t-warn") : ""}</td><td>${esc(e.hypothesis)}</td><td>${esc(e.geo)}</td><td>${esc(e.creative_code)}</td><td>${esc(e.landing_code)}</td><td>${esc(e.primary_metric)}</td><td>${tag(e.status)}</td><td>${esc(e.conclusion)}</td></tr>`).join("") || "<tr><td colspan=8 class='muted'>нет</td></tr>"}</table></div>`;
-  $("#enew").onclick = () => {
-    modal(`<h1>Новый эксперимент</h1><form id="xf" class="grid g2"><label class="f" style="grid-column:1/-1">Гипотеза<textarea name="hypothesis" required></textarea></label>
-    ${["geo", "creative_code", "landing_code", "campaign_structure", "primary_metric", "planned_sample"].map((f) => `<label class="f">${f}<input name="${f}" ${f === "primary_metric" ? 'value="cpa_ftd"' : ""}></label>`).join("")}
-    <div><button type="button" id="xchk">Проверить повторы</button> <button>Сохранить</button></div></form><div id="xres"></div>`);
-    const body = () => Object.fromEntries([...new FormData($("#xf"))].filter(([, x]) => x !== ""));
-    $("#xchk").onclick = async () => { const r = await api("/experiments", {body: body()}); $("#xres").innerHTML = r.repeat_warning ? `<div class="banner">${esc(r.repeat_warning)}</div>` : "<div class='muted'>Повторов не найдено</div>"; };
-    $("#xf").onsubmit = async (e) => { e.preventDefault(); try { await api("/experiments", {body: {...body(), save: true}}); closeModal(); route(); } catch (err) { $("#xres").innerHTML = errBox(err); } };
-  };
+  const pick = {active: (e) => ["planned", "running"].includes(e.status), done: (e) => e.status === "completed", all: () => true};
+  const list = r.filter(pick[tab] || pick.active);
+  v.innerHTML = `<h1>Эксперименты</h1><div class="small muted">Гипотеза → запуск → итог. Итоги сохраняются в базу знаний, и программа предупредит, если такое уже тестили.</div>
+  <div class="row"><button id="enew">+ Новый эксперимент</button></div>
+  <div class="tabs">${[["active", "В работе"], ["done", "Завершённые"], ["all", "Все"]].map(([k, n]) => `<a href="#experiments/${k}" class="${k === tab ? "on" : ""}">${n}</a>`).join("")}</div>
+  <div class="card"><table><tr><th>ID</th><th>Гипотеза</th><th>GEO</th><th>Что тестим</th><th>Метрика</th><th>Статус</th><th>Вывод</th></tr>
+  ${list.map((e) => `<tr class="click" onclick="openExperiment('${esc(e.code)}')"><td class="mono">${esc(e.code)} ${e.is_retest ? tag("повтор", "t-warn") : ""}</td><td>${esc(e.hypothesis)}</td><td>${esc(e.geo || "")}</td><td>${esc([e.creative_code, e.landing_code].filter(Boolean).join(" + "))}</td><td>${esc(e.primary_metric)}</td><td>${tag(...(EXP_ST[e.status] || [e.status, ""]))}</td><td class="small">${esc(e.conclusion)}</td></tr>`).join("") || "<tr><td colspan=7 class='muted'>пусто</td></tr>"}</table></div>`;
+  $("#enew").onclick = () => experimentForm();
+};
+function experimentForm(pre = {}) {
+  const f = [["geo", "GEO", "BR"], ["creative_code", "Креатив", "BR_041"], ["landing_code", "Лендинг", "LP_BR_001"], ["campaign_structure", "Структура кампании", "1 кампания, 3 адсета, ABO"], ["primary_metric", "Главная метрика", "cpa_ftd"], ["planned_sample", "Сколько данных нужно", "30 депов или $500"]];
+  modal(`<h1>Новый эксперимент</h1><form id="xf" class="grid g2"><label class="f" style="grid-column:1/-1">Гипотеза (что проверяем)<textarea name="hypothesis" required>${esc(pre.hypothesis || "")}</textarea></label>
+  ${f.map(([k, n, ph]) => `<label class="f">${n}<input name="${k}" placeholder="${ph}" value="${esc(pre[k] || (k === "primary_metric" ? "cpa_ftd" : ""))}"></label>`).join("")}
+  <div style="grid-column:1/-1"><button type="button" id="xchk" class="sec">Проверить, не тестили ли уже</button> <button>Сохранить</button></div></form><div id="xres"></div>`);
+  const body = () => Object.fromEntries([...new FormData($("#xf"))].filter(([, x]) => x !== ""));
+  $("#xchk").onclick = async () => { const r = await api("/experiments", {body: body()}); $("#xres").innerHTML = r.repeat_warning ? `<div class="banner">${esc(r.repeat_warning)}</div>` : `<div class="muted">Точно таких тестов не было.${r.related_history.length ? " Похожие: " + r.related_history.map((e) => `${esc(e.code)} (${esc(e.conclusion || e.status)})`).join(", ") : ""}</div>`; };
+  $("#xf").onsubmit = async (e) => { e.preventDefault(); try { const r = await api("/experiments", {body: {...body(), save: true}}); closeModal(); location.hash = "experiments/active"; route(); openExperiment(r.experiment.code); } catch (err) { $("#xres").innerHTML = errBox(err); } };
+}
+async function openExperiment(code) {
+  const all = await api("/experiments"); const e = all.find((x) => x.code === code);
+  if (!e) return;
+  const ev = await api(`/experiments/${code}/evaluate`).catch(() => null);
+  modal(`<h1>${esc(e.code)} ${tag(...(EXP_ST[e.status] || [e.status, ""]))} ${e.is_retest ? tag("повторная проверка", "t-warn") : ""}</h1>
+  <div class="card"><b>Гипотеза:</b> ${esc(e.hypothesis)}<div class="small" style="margin-top:6px">GEO: ${esc(e.geo || "—")} · креатив: ${esc(e.creative_code || "—")} · ленд: ${esc(e.landing_code || "—")} · метрика: ${esc(e.primary_metric)} · нужно данных: ${esc(e.planned_sample || "—")}<br>
+  запуск: ${esc(e.start_date || "—")} · конец: ${esc(e.end_date || "—")}</div></div>
+  ${ev ? `<h2>Что говорят цифры</h2><div class="card">${tag(ev.verdict, {"лучше остальных": "t-ok", "хуже остальных": "t-bad"}[ev.verdict] || "")}<div class="small">${(ev.explanation || []).map(esc).join("<br>")}</div></div>` : ""}
+  ${e.conclusion ? `<h2>Вывод</h2><div class="card">${esc(e.conclusion)}<div class="small muted">${esc(e.result)}</div></div>` : ""}
+  <div class="row">${e.status === "planned" ? `<button onclick="expStatus('${esc(code)}','running')">Запустил</button>` : ""}
+  ${["planned", "running"].includes(e.status) ? `<input id="xconc" class="grow" placeholder="Вывод своими словами (можно пусто, возьмётся вердикт по цифрам)"><button onclick="expComplete('${esc(code)}')">Завершить и сохранить вывод</button><button class="sec" onclick="expStatus('${esc(code)}','cancelled')">Отменить</button>` : ""}</div>`);
+}
+async function expStatus(code, status) { await api(`/experiments/${code}`, {method: "PATCH", body: {status}}); route(); openExperiment(code); }
+async function expComplete(code) { await api(`/experiments/${code}/complete`, {body: {conclusion: $("#xconc").value}}); route(); openExperiment(code); }
+const RECO_ICON = {scale: "🚀", collect: "📊", retest: "🔁", stop: "🛑", refresh: "♻️", approach: "💡", landing: "🧭", landing_fix: "🔧", funnel: "🔍", experiment: "🧪"};
+function recoCard(r) {
+  const a = r.action;
+  const btn = !a ? "" : a.kind === "task" ? `<button onclick='recoTask(${esc(JSON.stringify(a))})'>Поставить задачу</button>` : a.kind === "experiment" ? `<button onclick='experimentForm(${esc(JSON.stringify(a))})'>Завести эксперимент</button>` : a.kind === "open_experiment" ? `<button onclick="openExperiment('${esc(a.code)}')">Открыть</button>` : "";
+  return `<div class="card" style="margin-bottom:8px"><b>${RECO_ICON[r.type] || "•"} ${esc(r.title)}</b> ${tag({high: "важно", medium: "средне", low: "можно позже"}[r.priority], r.priority === "high" ? "t-bad" : r.priority === "medium" ? "t-warn" : "")} ${testTag(r.test_data)}
+  <div class="small" style="margin:4px 0">${r.why.map((w) => "• " + esc(w)).join("<br>")}</div><div class="row">${btn}<button class="sec" onclick="recoDismiss('${esc(r.id)}')">Скрыть</button></div></div>`;
+}
+async function recoTask(a) { modal("<div class='muted'>Готовлю ТЗ…</div>"); try { showDraft(await api("/tasks/prepare", {body: {request: a.request, kind: a.task_kind || null, geo: a.geo || null, landing_code: a.landing_code || null}})); } catch (e) { modal(errBox(e)); } }
+async function recoDismiss(id) { await api(`/recommendations/${id}/dismiss`, {method: "POST"}); route(); }
+VIEWS.reco = async (v) => {
+  v.innerHTML = `<h1>Рекомендации</h1><div class="row">За последние <select id="rd">${[7, 14, 30, 90].map((d) => `<option ${d === 30 ? "selected" : ""}>${d}</option>`).join("")}</select> дней</div><div id="rl"></div>`;
+  const load = async () => { const r = await api(`/recommendations?days=${$("#rd").value}`); $("#rl").innerHTML = `<div class="small muted">${esc(r.note)}</div>` + (r.items.map(recoCard).join("") || "<div class='muted'>Пока советовать нечего: загрузи статистику.</div>"); };
+  $("#rd").onchange = () => guard(v, load); await load();
 };
 VIEWS.reports = async (v) => { const r = await api("/reports/daily"); v.innerHTML = `<h1>Reports</h1><div class="small muted">Ежедневный отчёт формируется только из фактических данных. Отправка в Telegram — этап 6.</div><pre>${esc(JSON.stringify(r, null, 1))}</pre>`; };
 

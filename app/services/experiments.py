@@ -68,6 +68,8 @@ def update(db: Session, code: str, **fields) -> Experiment:
             if k.endswith("_date") and isinstance(v, str):
                 v = date.fromisoformat(v)
             setattr(e, k, v)
+    if fields.get("status") == "running" and not e.start_date:
+        e.start_date = date.today()
     return e
 
 
@@ -94,3 +96,72 @@ def history(db: Session, *, geo=None, approach: str | None = None, creative_code
     if query:
         q = q.filter(Experiment.hypothesis.ilike(f"%{query}%") | Experiment.conclusion.ilike(f"%{query}%"))
     return [experiment_dict(e) for e in q.order_by(Experiment.created_at.desc()).limit(100).all()]
+
+
+def evaluate(db: Session, code: str) -> dict:
+    """Подвести итог по данным: цифры креатива/лендинга эксперимента за период теста против остальных в том же GEO."""
+    import statistics as st
+    from datetime import date as _d
+
+    from . import stats
+
+    e = db.query(Experiment).filter_by(code=code).first()
+    if not e:
+        raise ValueError("Эксперимент не найден")
+    if not e.start_date:
+        return {"verdict": "не запущен", "explanation": ["Сначала отметь запуск: тогда программа знает, за какие дни считать"]}
+    by, key = ("creative", e.creative_code) if e.creative_code else (("landing", e.landing_code) if e.landing_code else (None, None))
+    if not by:
+        return {"verdict": "нечего считать", "explanation": ["В эксперименте не указан ни креатив, ни лендинг"]}
+    g = stats.grouped(db, by=by, geo=e.geo, date_from=e.start_date, date_to=e.end_date or _d.today())["items"]
+    mine = next((i for i in g if i["key"] == key), None)
+    metric = e.primary_metric or "cpa_ftd"
+    label, direction = stats.PRIMARY_METRICS.get(metric, (metric, "lower"))
+    if not mine:
+        return {"verdict": "нет данных", "explanation": [f"За период теста нет статистики по {key}. Загрузи отчёт за эти дни"]}
+    m = mine["metrics"]
+    conv_key = "ftd" if metric in {"cpa_ftd", "roi", "profit", "roas"} else ("leads" if metric == "cpl" else "registrations")
+    conv = m.get(conv_key) or 0
+    val = m.get(metric)
+    others = [i["metrics"].get(metric) for i in g if i["key"] != key and i["metrics"].get(metric) is not None]
+    base = st.median(others) if others else None
+    why = [f"{label}: {val if val is not None else '—'}" + (f" против медианы остальных {base:.2f}" if base is not None else ""),
+           f"конверсий ({conv_key}): {conv:.0f}, расход: {m.get('spend') or 0:.0f}, дней с данными: {mine['days']}"]
+    if mine["has_test_data"]:
+        why.append("в данных есть ТЕСТОВЫЕ строки")
+    if conv < 30:
+        verdict = "мало данных"
+        why.append(f"для уверенного вывода нужно хотя бы 30 конверсий, сейчас {conv:.0f}")
+    elif val is None or base is None:
+        verdict = "не с чем сравнить"
+        why.append("в том же GEO за тот же период нет других креативов/лендов для сравнения")
+    else:
+        better = val < base if direction == "lower" else val > base
+        diff = abs(val - base) / base * 100 if base else 0
+        if diff < 10:
+            verdict = "на уровне остальных"
+        else:
+            verdict = "лучше остальных" if better else "хуже остальных"
+        why.append(f"разница с медианой: {diff:.0f}%")
+    return {"verdict": verdict, "metric": metric, "metric_label": label, "value": val, "baseline": base, "conversions": conv,
+            "explanation": why, "suggested_result": "; ".join(why)}
+
+
+def complete(db: Session, code: str, conclusion: str, *, save_to_kb: bool = True) -> Experiment:
+    from datetime import date as _d
+
+    from . import knowledge as kb
+
+    e = db.query(Experiment).filter_by(code=code).first()
+    if not e:
+        raise ValueError("Эксперимент не найден")
+    ev = evaluate(db, code)
+    e.status, e.conclusion = "completed", conclusion or ev.get("verdict", "")
+    e.end_date = e.end_date or _d.today()
+    e.result = ev.get("suggested_result") or e.result
+    if save_to_kb:
+        kb.add_entry(db, kind="result", title=f"{e.code}: {e.hypothesis[:120]}",
+                     body=f"Вывод: {e.conclusion}\nДанные: {e.result}\nGEO: {e.geo or '—'}, креатив: {e.creative_code or '—'}, ленд: {e.landing_code or '—'}",
+                     source_type="experiment", source_ref=e.code)
+    db.flush()
+    return e
