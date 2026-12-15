@@ -754,6 +754,44 @@ def weeek_tasks(q: str = "", mine: bool = False, show_hidden: bool = False,
     return out[:500]
 
 
+@router.get("/weeek/tasks/{task_id}")
+def weeek_task_detail(task_id: str, refresh: bool = False, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    t = db.query(WeeekTask).filter_by(weeek_id=task_id).first()
+    if t is None:
+        _404("Задача")
+    note = None
+    if refresh:
+        try:
+            api = weeek.client(db)
+            raw = api.task(task_id)
+            if raw:
+                n = weeek.normalize_task(raw)
+                t.title, t.description, t.assignees, t.due, t.completed = n["title"], n["description"], n["assignees"], n["due"], n["completed"]
+                t.tags, t.priority, t.raw = n["tags"], n["priority"], raw
+                db.commit()
+        except weeek.WeeekError as e:
+            note = f"Не получилось обновить из WEEEK, показана сохранённая версия: {e}"
+    names, raw = weeek.member_names(db), t.raw or {}
+    n = weeek.normalize_task(raw) if raw else {}
+    try:
+        url = weeek.client(db).task_url(raw or {"id": t.weeek_id})
+    except weeek.WeeekError:
+        url = None
+    subtasks = [{"id": s.weeek_id, "title": s.title, "completed": s.completed, "due": s.due}
+                for s in db.query(WeeekTask).all() if str((s.raw or {}).get("parentId") or "") == t.weeek_id]
+    parent_id = str(raw.get("parentId")) if raw.get("parentId") else None
+    parent = db.query(WeeekTask).filter_by(weeek_id=parent_id).first() if parent_id else None
+    prio = {0: "низкий", 1: "средний", 2: "высокий", 3: "на паузе"}
+    return {**_task_out(t, names, weeek.hidden_ids(db)), "description_text": weeek.html_to_text(t.description),
+            "tags": t.tags, "priority": prio.get(t.priority) if t.priority is not None else None,
+            "created_at": raw.get("createdAt"), "start": raw.get("startDate"),
+            "author": names.get(str(raw.get("authorId") or raw.get("userId") or ""), None),
+            "attachments": n.get("attachments", []), "subtasks": subtasks,
+            "parent": {"id": parent.weeek_id, "title": parent.title} if parent else None,
+            "url": url, "note": note,
+            "comments_note": "Комментарии из WEEEK сюда не подтягиваются: публичный API WEEEK их не отдаёт. Смотри их в самом WEEEK по ссылке."}
+
+
 class HideIn(BaseModel):
     hidden: bool = True
 

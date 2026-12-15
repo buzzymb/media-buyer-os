@@ -43,3 +43,7 @@ pre{white-space:pre-wrap;word-break:break-word;font:12px var(--mono);background:
 .tabs{display:flex;gap:2px;margin-bottom:10px;border-bottom:1px solid var(--line)}.tabs a{padding:6px 12px;color:var(--mut);text-decoration:none;cursor:pointer}.tabs a.on{color:#fff;border-bottom:2px solid var(--acc)}
 .placeholder{border:1px dashed var(--line);padding:20px;border-radius:4px;color:var(--mut)}
 label.f{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--mut)}
+
+.tlink{cursor:pointer;padding:2px 0}.tlink:hover{color:var(--acc);text-decoration:underline}
+.kv{display:flex;gap:12px;padding:3px 0}.kv>span:first-child{min-width:150px}
+a.btn{display:inline-block;padding:6px 12px;border-radius:6px;background:var(--acc);color:#06110e;text-decoration:none;font-weight:600}

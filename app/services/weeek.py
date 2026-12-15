@@ -335,6 +335,42 @@ def member_names(db: Session) -> dict[str, str]:
     return names
 
 
+def html_to_text(html: str) -> str:
+    """Описание задачи из WEEEK приходит в HTML. Превращаем в безопасный текст с переносами, списками и ссылками."""
+    if not html:
+        return ""
+    if "<" not in html:
+        return html
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+    for a in soup.find_all("a"):
+        href = a.get("href") or ""
+        text = a.get_text(" ", strip=True)
+        a.replace_with(f"{text} ({href})" if href and href != text else text or href)
+    for img in soup.find_all("img"):
+        img.replace_with(f"[картинка: {img.get('src') or ''}]")
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    for li in soup.find_all("li"):
+        li.insert_before("\n• ")
+    for h in soup.find_all(["h1", "h2", "h3", "h4"]):
+        h.insert_before("\n\n")
+        h.insert_after("\n")
+    for blk in soup.find_all(["p", "div", "ul", "ol", "blockquote", "tr"]):
+        blk.insert_after("\n")
+    text = soup.get_text()
+    lines = [ln.rstrip() for ln in text.splitlines()]
+    out, blank = [], 0
+    for ln in lines:
+        blank = blank + 1 if not ln.strip() else 0
+        if blank <= 1:
+            out.append(ln)
+    return "\n".join(out).strip()
+
+
 def member_name(m: dict) -> str:
     return " ".join(x for x in [m.get("firstName"), m.get("lastName")] if x) or m.get("name") or m.get("email") or str(m.get("id"))
 

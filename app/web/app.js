@@ -81,7 +81,7 @@ VIEWS.home = async (v) => {
   <div class="muted small" style="margin:6px 0">${esc(r.note)} Период: ${esc(r.period)}</div>
   <div class="grid g3">
     <div class="card"><h2>Аналитические выводы</h2>${d.insights.map((i) => `<div>${tag(i.epistemic_status, i.verified ? "t-ok" : "t-warn")} ${esc(i.title)}</div>`).join("") || "<span class='muted'>нет</span>"}</div>
-    <div class="card"><h2>Активные задачи</h2>${d.active_tasks.map((t) => `<div>${testTag(t.is_test)}<span class="mono">${esc(t.id)}</span> ${esc(t.title)} <span class="muted">${esc(t.due || "")}</span></div>`).join("") || "<span class='muted'>нет</span>"}</div>
+    <div class="card"><h2>Активные задачи</h2>${d.active_tasks.map((t) => `<div class="tlink" onclick="openTask('${esc(t.id)}')">${testTag(t.is_test)}<span class="mono">${esc(t.id)}</span> ${esc(t.title)} <span class="muted">${esc(t.due ? String(t.due).slice(0, 10) : "")}</span></div>`).join("") || "<span class='muted'>нет</span>"}</div>
     <div class="card"><h2>Технические проблемы</h2>
       <div>Лендинги, high-замечаний: <b>${r.landing_issues}</b></div>
       <div>Креативы на проверке требований: <b>${r.creatives_pending_review}</b></div>
@@ -448,9 +448,36 @@ VIEWS.weeek = async (v, tab) => {
   }
 };
 function taskTable(t, withWho = true) {
-  return `<table><tr><th>ID</th><th>Название</th>${withWho ? "<th>Исполнители</th>" : ""}<th>Дедлайн</th><th>Статус</th><th></th></tr>${t.map((x) => `<tr style="${x.hidden ? "opacity:.5" : ""}"><td class="mono">${esc(x.id)} ${testTag(x.is_test)}</td><td>${esc(x.title)} ${x.by_agent ? tag("агент") : ""}</td>${withWho ? `<td>${esc((x.assignee_names || x.assignees).join(", "))}</td>` : ""}<td>${esc(x.due ? String(x.due).slice(0, 10) : "")}</td><td>${x.completed ? tag("готово", "t-ok") : x.due && String(x.due).slice(0, 10) < today() ? tag("просрочена", "t-bad") : tag("активна")}</td><td><button class="sec" onclick="hideTask('${esc(x.id)}',${!x.hidden})">${x.hidden ? "вернуть" : "скрыть"}</button></td></tr>`).join("") || `<tr><td class='muted' colspan=6>задач нет</td></tr>`}</table>`;
+  return `<table><tr><th>ID</th><th>Название</th>${withWho ? "<th>Исполнители</th>" : ""}<th>Дедлайн</th><th>Статус</th><th></th></tr>${t.map((x) => `<tr class="click" onclick="openTask('${esc(x.id)}')" style="${x.hidden ? "opacity:.5" : ""}"><td class="mono">${esc(x.id)} ${testTag(x.is_test)}</td><td>${esc(x.title)} ${x.by_agent ? tag("агент") : ""}</td>${withWho ? `<td>${esc((x.assignee_names || x.assignees).join(", "))}</td>` : ""}<td>${esc(x.due ? String(x.due).slice(0, 10) : "")}</td><td>${x.completed ? tag("готово", "t-ok") : x.due && String(x.due).slice(0, 10) < today() ? tag("просрочена", "t-bad") : tag("активна")}</td><td><button class="sec" onclick="event.stopPropagation();hideTask('${esc(x.id)}',${!x.hidden})">${x.hidden ? "вернуть" : "скрыть"}</button></td></tr>`).join("") || `<tr><td class='muted' colspan=6>задач нет</td></tr>`}</table>`;
 }
 const today = () => new Date().toISOString().slice(0, 10);
+async function openTask(id, refresh = false) {
+  modal("<div class='muted'>Загружаю задачу…</div>");
+  let t;
+  try { t = await api(`/weeek/tasks/${encodeURIComponent(id)}${refresh ? "?refresh=true" : ""}`); } catch (e) { modal(errBox(e)); return; }
+  const due = t.due ? String(t.due).slice(0, 10) : null;
+  const status = t.completed ? tag("готово", "t-ok") : due && due < today() ? tag("просрочена", "t-bad") : tag("в работе");
+  const row = (k, v) => v ? `<div class="kv"><span class="muted">${k}</span><span>${v}</span></div>` : "";
+  modal(`<h1 style="margin-right:30px">${esc(t.title)} ${testTag(t.is_test)}</h1>
+  ${t.note ? `<div class="banner">${esc(t.note)}</div>` : ""}
+  <div class="row">${status} ${t.priority ? tag("приоритет: " + t.priority) : ""} ${(t.tags || []).map((x) => tag(x)).join(" ")}</div>
+  <div class="card" style="margin:8px 0">
+    ${row("Исполнители", esc((t.assignee_names || []).join(", ") || "не назначено"))}
+    ${row("Дедлайн", esc(due || "без срока"))}
+    ${row("Начало", esc(t.start ? String(t.start).slice(0, 10) : ""))}
+    ${row("Создана", esc(t.created_at ? String(t.created_at).slice(0, 10) : ""))}
+    ${row("Автор", esc(t.author || ""))}
+    ${row("Номер в WEEEK", `<span class="mono">${esc(t.id)}</span>`)}
+    ${t.parent ? row("Входит в задачу", `<a href="javascript:void(0)" onclick="openTask('${esc(t.parent.id)}')">${esc(t.parent.title)}</a>`) : ""}
+  </div>
+  <h2>ТЗ / описание</h2>
+  <div class="card" style="white-space:pre-wrap;line-height:1.5">${t.description_text ? esc(t.description_text) : "<span class='muted'>Описание пустое</span>"}</div>
+  ${t.subtasks.length ? `<h2>Подзадачи (${t.subtasks.length})</h2><div class="card">${t.subtasks.map((x) => `<div class="tlink" onclick="openTask('${esc(x.id)}')">${x.completed ? "✅" : "⬜"} ${esc(x.title)} <span class="muted small">${esc(x.due ? String(x.due).slice(0, 10) : "")}</span></div>`).join("")}</div>` : ""}
+  ${t.attachments.length ? `<h2>Вложения</h2><div class="card">${t.attachments.map((a) => `<div>📎 ${a.url ? `<a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.name || a.url)}</a>` : esc(a.name || "файл")}</div>`).join("")}</div>` : ""}
+  <div class="small muted" style="margin:8px 0">${esc(t.comments_note)}</div>
+  <div class="row">${t.url ? `<a class="btn" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener">Открыть в WEEEK</a>` : ""}<button class="sec" onclick="openTask('${esc(t.id)}', true)">Обновить из WEEEK</button>
+  <button class="sec" onclick="hideTask('${esc(t.id)}', ${!t.hidden}).then(closeModal)">${t.hidden ? "Вернуть в список" : "Скрыть из списка"}</button></div>`);
+}
 async function hideTask(id, hidden) { await api(`/weeek/tasks/${encodeURIComponent(id)}/hide`, {body: {hidden}}); route(); }
 VIEWS.mytasks = async (v) => {
   const me = await api("/weeek/me");
@@ -499,7 +526,7 @@ function showDraft(r, target) {
 VIEWS.team = async (v) => {
   const wl = await api("/team/workload").catch(() => null);
   const rows = Object.entries(wl?.by_assignee || {}).sort((a, b) => b[1].overdue - a[1].overdue || b[1].active - a[1].active);
-  const list = (arr, cls) => arr.map((t) => `<div class="small">${tag(t.due ? String(t.due).slice(0, 10) : "без срока", cls)} ${esc(t.title)}</div>`).join("");
+  const list = (arr, cls) => arr.map((t) => `<div class="small tlink" onclick="openTask('${esc(t.id)}')">${tag(t.due ? String(t.due).slice(0, 10) : "без срока", cls)} ${esc(t.title)}</div>`).join("");
   v.innerHTML = `<h1>Команда</h1><div class="small muted">Кто сколько задач тянет по данным WEEEK. Чтобы обновить цифры, нажми «Импортировать задачи» в разделе WEEEK. Качество работы не оценивается по рекламной конверсии: на неё влияют факторы вне контроля исполнителя.</div>
   ${rows.map(([id, x]) => `<div class="card" style="margin-bottom:8px"><b>${esc(x.name || id)}</b>
     <span class="row" style="display:inline-flex;margin:0 0 0 10px">${tag("в работе: " + x.active)} ${x.overdue ? tag("просрочено: " + x.overdue, "t-bad") : tag("просрочек нет", "t-ok")} ${tag("сделано: " + x.completed)}</span>
