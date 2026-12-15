@@ -147,8 +147,8 @@ VIEWS.creatives = async (v, code) => {
   v.innerHTML = `<h1>Creative Library</h1>
   <div class="row"><input class="grow" id="q" placeholder="Поиск обычным языком: «видео до двух минут на португальском», «похожие на BR_041»">
   <input id="fgeo" placeholder="GEO" size="4"><select id="fkind"><option value="">тип</option>${["video", "image", "script", "text", "reference", "source", "ad"].map((k) => `<option>${k}</option>`).join("")}</select>
-  <button id="go">Искать</button><button class="sec" id="up">+ Загрузить</button><button class="sec" id="imp">Импорт папки</button><button class="sec" id="cmp">Сравнить отмеченные</button></div>
-  <div id="meta" class="muted small"></div><div class="card"><table><thead><tr><th></th><th>Код</th><th>Название</th><th>Тип</th><th>GEO/язык</th><th>Подход</th><th>Длит.</th><th>Анализ</th><th>Права</th><th>Требования</th></tr></thead><tbody id="rows"></tbody></table></div>`;
+  <button id="go">Искать</button><button id="bulk">+ Загрузить пачкой</button><button class="sec" id="up">+ Один креатив</button><button class="sec" id="imp">Импорт папки</button><button class="sec" id="cmp">Сравнить отмеченные</button></div>
+  <div id="qban"></div><div id="meta" class="muted small"></div><div class="card"><table><thead><tr><th></th><th>Код</th><th>Название</th><th>Тип</th><th>GEO/язык</th><th>Подход</th><th>Длит.</th><th>Анализ</th><th>Права</th><th>Требования</th></tr></thead><tbody id="rows"></tbody></table></div>`;
   const load = async () => {
     const q = $("#q").value, p = new URLSearchParams({q, geo: $("#fgeo").value, kind: $("#fkind").value});
     const r = await api("/creatives?" + p);
@@ -161,10 +161,85 @@ VIEWS.creatives = async (v, code) => {
       <td>${tag(c.compliance_status, c.compliance_status === "needs_review" ? "t-warn" : "")}</td></tr>`).join("") || "<tr><td colspan=10 class='muted'>пусто</td></tr>";
   };
   $("#go").onclick = () => guard(v, load); $("#q").onkeydown = (e) => e.key === "Enter" && guard(v, load);
-  $("#up").onclick = uploadForm; $("#imp").onclick = importForm;
+  $("#up").onclick = uploadForm; $("#imp").onclick = importForm; $("#bulk").onclick = bulkForm; queueBanner($("#qban"));
   $("#cmp").onclick = () => { const codes = [...document.querySelectorAll("#rows input:checked")].map((x) => x.value); if (codes.length < 2) return alertBox("Отметьте минимум 2 креатива"); compareView(codes); };
   await load();
 };
+const MEDIA_RE = /\.(mp4|mov|m4v|webm|avi|mkv|jpe?g|png|gif|webp)$/i;
+async function filesFromDrop(items) {
+  const out = [];
+  const walk = (entry) => new Promise((res) => {
+    if (entry.isFile) entry.file((f) => { out.push(f); res(); }, () => res());
+    else if (entry.isDirectory) {
+      const r = entry.createReader(); const all = [];
+      const read = () => r.readEntries(async (ents) => { if (!ents.length) { for (const e of all) await walk(e); res(); } else { all.push(...ents); read(); } }, () => res());
+      read();
+    } else res();
+  });
+  const entries = [...items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  for (const e of entries) await walk(e);
+  return out;
+}
+function bulkForm() {
+  let files = [];
+  modal(`<h1>Загрузить креативы пачкой</h1>
+  <div id="drop" style="border:2px dashed var(--line);border-radius:8px;padding:28px;text-align:center;margin-bottom:10px">
+    <b>Перетащи сюда файлы или целую папку</b><br><span class="muted small">видео и картинки: mp4, mov, webm, jpg, png…</span><br><br>
+    <label class="btn" style="cursor:pointer">Выбрать файлы<input id="bf" type="file" multiple accept="video/*,image/*" style="display:none"></label>
+    <label class="btn" style="cursor:pointer;margin-left:8px">Выбрать папку<input id="bd" type="file" webkitdirectory multiple style="display:none"></label>
+  </div>
+  <div class="small muted">Общие поля для всей пачки (можно не заполнять: GEO и код программа попробует взять из имени файла, например BR_041_interview.mp4)</div>
+  <form id="bform" class="grid g2" onsubmit="return false">
+    <label class="f">GEO<input name="geo" placeholder="BR"></label><label class="f">Язык<input name="language" placeholder="pt"></label>
+    <label class="f">Формат<input name="format" placeholder="interview / ugc / news"></label><label class="f">Исполнитель<input name="performer"></label>
+    <label class="f">Оффер<input name="offer"></label><label class="f">Права<select name="rights_status">${["unknown", "owned", "licensed", "restricted", "expired"].map((k) => `<option>${k}</option>`).join("")}</select></label>
+    <label class="f">Теги (через запятую)<input name="tags"></label><label style="align-self:end"><input type="checkbox" name="queue" checked> сразу поставить на анализ (в фоне)</label>
+  </form>
+  <div class="row"><button id="bgo" disabled>Загрузить</button><span id="bsum" class="muted small">файлы не выбраны</span></div>
+  <div id="blist" style="max-height:340px;overflow:auto"></div>`);
+  const setFiles = (list) => {
+    files = [...list].filter((f) => MEDIA_RE.test(f.name));
+    const skipped = list.length - files.length;
+    $("#bsum").textContent = files.length ? `выбрано файлов: ${files.length}${skipped ? `, пропущено не-медиа: ${skipped}` : ""}` : "подходящих файлов нет";
+    $("#bgo").disabled = !files.length;
+    $("#blist").innerHTML = files.map((f, i) => `<div class="kv small" id="bi${i}"><span>${esc(f.webkitRelativePath || f.name)}</span><span class="muted">${(f.size / 1048576).toFixed(1)} МБ · ждёт</span></div>`).join("");
+  };
+  $("#bf").onchange = (e) => setFiles(e.target.files);
+  $("#bd").onchange = (e) => setFiles(e.target.files);
+  const drop = $("#drop");
+  drop.ondragover = (e) => { e.preventDefault(); drop.style.borderColor = "var(--acc)"; };
+  drop.ondragleave = () => { drop.style.borderColor = "var(--line)"; };
+  drop.ondrop = async (e) => { e.preventDefault(); drop.style.borderColor = "var(--line)"; setFiles(await filesFromDrop(e.dataTransfer.items)); };
+  $("#bgo").onclick = async () => {
+    const common = Object.fromEntries(new FormData($("#bform")));
+    $("#bgo").disabled = true; let done = 0, dup = 0, err = 0, next = 0;
+    const mark = (i, html) => { $(`#bi${i} span:last-child`).innerHTML = html; };
+    const worker = async () => {
+      while (next < files.length) {
+        const i = next++; const f = files[i];
+        mark(i, "<span class='muted'>загружаю…</span>");
+        const fd = new FormData(); fd.append("file", f);
+        for (const k of ["geo", "language", "format", "performer", "offer", "rights_status", "tags"]) if (common[k]) fd.append(k, common[k]);
+        fd.append("analyze", "false"); fd.append("queue_analysis", common.queue ? "true" : "false");
+        try {
+          const r = await api("/creatives/upload", {body: fd});
+          if (r.created) { done++; mark(i, `${tag(r.creative.code, "t-ok")} ${r.queued ? "<span class='muted'>в очереди на анализ</span>" : ""}`); }
+          else { dup++; mark(i, `${tag("уже есть: " + r.creative.code, "t-warn")}`); }
+        } catch (e) { err++; mark(i, `${tag("ошибка", "t-bad")} <span class="small">${esc(e.message)}</span>`); }
+        $("#bsum").textContent = `готово ${done + dup + err} из ${files.length}: новых ${done}, дублей ${dup}, ошибок ${err}`;
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    $("#bsum").innerHTML += ` <a href="javascript:void(0)" onclick="closeModal();route()">закрыть и обновить список</a>`;
+  };
+}
+async function queueBanner(el) {
+  const q = await api("/creatives/queue").catch(() => null);
+  if (!q) return;
+  const c = q.counts;
+  el.innerHTML = c.queued + c.running ? `<div class="banner">Анализ в фоне: осталось ${c.queued + c.running}, готово ${c.done}${c.error ? `, с ошибкой ${c.error}` : ""}. Можно спокойно работать дальше.</div>` : (c.error ? `<div class="small muted">Анализ: ${c.error} с ошибкой.</div>` : "");
+  if (c.queued + c.running) setTimeout(() => { if (document.body.contains(el)) { queueBanner(el); } }, 5000);
+}
 function uploadForm() {
   modal(`<h1>Загрузить креатив</h1><form id="uf" class="grid g2">
   <label class="f">Файл<input type="file" name="file"></label><label class="f">Название<input name="title"></label>

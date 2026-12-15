@@ -10,13 +10,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, true as sa_true
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import llm
 from ..agent import core as agent
 from ..agent import tools as T
 from ..config import settings
-from ..services import aio, monitor
+from ..services import aio, analysis_queue, monitor
 from ..db import get_db
 from ..models import (AdCreativeMap, Approach, ApproachCategory, ApproachClassification, AssignmentRule, AuditLog,
                       Conversation, Creative, Experiment, ImportBatch, KnowledgeEntry, Landing, MemoryItem,
@@ -151,6 +152,7 @@ async def upload_creative(file: UploadFile | None = File(None), title: str = For
                           geo: str = Form(""), language: str = Form(""), format: str = Form(""), performer: str = Form(""),
                           offer: str = Form(""), text_content: str = Form(""), parent_code: str = Form(""),
                           rights_status: str = Form("unknown"), tags: str = Form(""), analyze: bool = Form(True),
+                          queue_analysis: bool = Form(False),
                           db: Session = Depends(get_db), user: User = Depends(creative_role)):
     tmp = None
     if file is not None and file.filename:
@@ -161,19 +163,48 @@ async def upload_creative(file: UploadFile | None = File(None), title: str = For
     if tmp is None and not text_content:
         raise HTTPException(400, "Нужен файл или текст")
     hints = cr.parse_filename(file.filename) if tmp else {}
-    c, created = cr.create_creative(
-        db, title=title or (Path(file.filename).stem if tmp else text_content[:60]), kind=kind or (cr.kind_for(tmp.name) if tmp else "script"),
-        geo=geo or hints.get("geo"), language=language or None, fmt=format or None, performer=performer or None,
-        offer=offer or None, source="manual", file_src=tmp, text_content=text_content or None, parent_code=parent_code or None,
-        rights_status=rights_status, tags=[t.strip() for t in tags.split(",") if t.strip()], code=hints.get("code_hint"))
+    for attempt in range(4):  # при массовой загрузке параллельные запросы могут столкнуться на номере кода — пробуем ещё раз
+        try:
+            c, created = cr.create_creative(
+                db, title=title or (Path(file.filename).stem if tmp else text_content[:60]), kind=kind or (cr.kind_for(tmp.name) if tmp else "script"),
+                geo=geo or hints.get("geo"), language=language or None, fmt=format or None, performer=performer or None,
+                offer=offer or None, source="manual", file_src=tmp, text_content=text_content or None, parent_code=parent_code or None,
+                rights_status=rights_status, tags=[t.strip() for t in tags.split(",") if t.strip()], code=hints.get("code_hint"))
+            db.commit()
+            break
+        except IntegrityError:
+            db.rollback()
+            if attempt == 3:
+                raise HTTPException(409, "Не удалось сохранить креатив (конфликт кода), попробуй ещё раз")
     audit(db, "creative:upload", {"code": c.code, "created": created}, user=user)
     result: dict[str, Any] = {"creative": cr.creative_dict(c), "created": created}
-    if created and analyze:
+    if created and queue_analysis and c.kind in {"video", "image"}:
+        db.commit()
+        analysis_queue.enqueue(c.code, user.id)
+        result["queued"] = True
+    elif created and analyze:
         out = T.run_tool(ctx_for(db, user), "analyze_creative", {"code": c.code})
         result["analysis"] = out
     if tmp:
         shutil.rmtree(tmp.parent, ignore_errors=True)
     return result
+
+
+@router.get("/creatives/queue")
+def creatives_queue(user: User = Depends(viewer)):
+    return analysis_queue.status()
+
+
+class QueueIn(BaseModel):
+    codes: list[str]
+
+
+@router.post("/creatives/queue")
+def creatives_queue_add(body: QueueIn, db: Session = Depends(get_db), user: User = Depends(creative_role)):
+    for code in body.codes[:500]:
+        if db.query(Creative).filter_by(code=code).first():
+            analysis_queue.enqueue(code, user.id)
+    return analysis_queue.status()["counts"]
 
 
 class LocalImportIn(BaseModel):
