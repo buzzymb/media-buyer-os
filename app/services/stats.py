@@ -282,7 +282,8 @@ def grouped(db: Session, *, by: str = "creative", date_from: date | None = None,
         key = {"creative": code, "landing": lcode, "combo": f"{code}|{lcode}" if code and lcode else None,
                "approach": (c.approach.name if c and c.approach else None) if code else None,
                "format": (c.format if c else None), "geo": r.geo, "account": r.account, "device": r.device,
-               "version": f"{c.parent_id or c.id}:v{c.version}" if c else None}.get(by)
+               "version": f"{c.parent_id or c.id}:v{c.version}" if c else None, "all": "Всего",
+               "source": r.source, "campaign": r.campaign_id}.get(by)
         if not key:
             unmapped[r.source] += (r.metrics or {}).get("spend", 0) + (r.metrics or {}).get("ftd", 0)
             continue
@@ -352,10 +353,10 @@ def _pct_rank(values: list[float], v: float | None, higher_better: bool = True) 
 
 def rank_creatives(db: Session, *, primary: str | None = None, min_conversions: int = 5,
                    confirmed_conversions: int = 30, failed_conversions: int = 15, outdated_days: int = 60,
-                   geo: str | None = None) -> dict:
+                   geo: str | None = None, date_from: date | None = None, date_to: date | None = None) -> dict:
     primary = primary or get_primary_metric(db)
     label, direction = PRIMARY_METRICS[primary]
-    data = grouped(db, by="creative", geo=geo)["items"]
+    data = grouped(db, by="creative", geo=geo, date_from=date_from, date_to=date_to)["items"]
     conv_key = "ftd" if primary in {"cpa_ftd", "roi", "profit", "roas"} else ("leads" if primary == "cpl" else "registrations")
     pool = {k: [d["metrics"].get(k) for d in data] for k in ("ctr", "link_ctr", "hook_rate", "hold_p50", "cr_click_reg", "cpa_ftd", primary)}
     today = date.today()
@@ -470,3 +471,82 @@ def landing_stats(db: Session, code: str | None = None) -> dict:
         i["in_library"] = i["key"] in known
     return {"conversion_source": g["conversion_source"], "items": items,
             "note": "Конверсия лендингов сравнима только при похожем трафике (GEO, источник, креатив) и достаточной выборке."}
+
+
+FUNNEL_STEPS = [("impressions", "Показы"), ("link_clicks", "Клики"), ("lpv", "Просмотры ленда"), ("leads", "Лиды"),
+                ("registrations", "Регистрации"), ("ftd", "Депозиты (FTD)")]
+
+
+def funnel_totals(db: Session, *, geo: str | None = None, date_from: date | None = None, date_to: date | None = None) -> dict:
+    """Общая воронка: сколько дошло до каждого шага и какой % перешёл со шага на шаг."""
+    g = grouped(db, by="all", geo=geo, date_from=date_from, date_to=date_to)
+    m = g["items"][0]["metrics"] if g["items"] else {}
+    if not m.get("link_clicks") and m.get("clicks"):
+        m = {**m, "link_clicks": m["clicks"]}
+    steps, prev = [], None
+    spend = m.get("spend") or 0
+    for k, name in FUNNEL_STEPS:
+        v = m.get(k)
+        if v is None or (v == 0 and k in {"lpv", "leads"}):
+            continue
+        steps.append({"key": k, "name": name, "value": v,
+                      "from_prev_pct": round(v * 100 / prev["value"], 2) if prev and prev["value"] else None,
+                      "cost_per": round(spend / v, 2) if v and spend else None})
+        prev = steps[-1]
+    weakest = None
+    cand = [s for s in steps[1:] if s["from_prev_pct"] is not None and s["key"] != "link_clicks"]
+    if cand:
+        weakest = min(cand, key=lambda s: s["from_prev_pct"])["name"]
+    return {"steps": steps, "spend": spend, "revenue": m.get("revenue"), "profit": m.get("profit"), "roi": m.get("roi"),
+            "weakest_step": weakest, "conversion_source": g["conversion_source"],
+            "has_test_data": any(i["has_test_data"] for i in g["items"]),
+            "note": "Расходы и показы — из Meta, лиды/реги/депы — из выбранного источника конверсий."}
+
+
+def rank_landings(db: Session, *, geo: str | None = None, date_from: date | None = None, date_to: date | None = None,
+                  min_clicks: int = 200, min_regs: int = 20) -> dict:
+    """Рейтинг лендингов по конверсии клик→рега (с доверительным интервалом) и рега→деп."""
+    items = grouped(db, by="landing", geo=geo, date_from=date_from, date_to=date_to)["items"]
+    known = {l.code: l for l in db.query(Landing).all()}
+    rows = []
+    for i in items:
+        m = i["metrics"]
+        clicks = m.get("link_clicks") or m.get("clicks") or 0
+        regs, ftd = m.get("registrations") or 0, m.get("ftd") or 0
+        lo, hi = wilson(regs, clicks) if clicks else (0.0, 0.0)
+        rows.append({"landing": i["key"], "name": known[i["key"]].name if i["key"] in known else None, "in_library": i["key"] in known,
+                     "clicks": clicks, "registrations": regs, "ftd": ftd, "spend": m.get("spend"),
+                     "cr_click_reg": m.get("cr_click_reg"), "cr_reg_ftd": m.get("cr_reg_ftd"), "cpa_ftd": m.get("cpa_ftd"),
+                     "ci95": [round(lo * 100, 2), round(hi * 100, 2)] if clicks else None,
+                     "enough": clicks >= min_clicks and regs >= min_regs, "has_test_data": i["has_test_data"], "explanation": []})
+    enough = [r for r in rows if r["enough"]]
+    best = max(enough, key=lambda r: r["cr_click_reg"] or 0) if enough else None
+    for r in rows:
+        if not r["enough"]:
+            r["verdict"] = "мало данных"
+            r["explanation"].append(f"{r['clicks']:.0f} кликов и {r['registrations']:.0f} рег — нужно хотя бы {min_clicks} кликов и {min_regs} рег")
+        elif r is best:
+            r["verdict"] = "лидер"
+            r["explanation"].append(f"лучшая конверсия клик→рега: {r['cr_click_reg']:.2f}% (95% интервал {r['ci95'][0]}–{r['ci95'][1]}%)")
+        elif best and r["ci95"] and best["ci95"] and r["ci95"][1] >= best["ci95"][0]:
+            r["verdict"] = "на уровне лидера"
+            r["explanation"].append(f"интервалы пересекаются с {best['landing']}: разница может быть случайной")
+        else:
+            r["verdict"] = "хуже лидера"
+            if best:
+                r["explanation"].append(f"конверсия {r['cr_click_reg']:.2f}% против {best['cr_click_reg']:.2f}% у {best['landing']}, и разница не случайна")
+        if not r["in_library"]:
+            r["explanation"].append("этого ленда нет в библиотеке — добавь, чтобы видеть его версии")
+        if r["has_test_data"]:
+            r["explanation"].append("в данных есть ТЕСТОВЫЕ строки")
+    order = {"лидер": 0, "на уровне лидера": 1, "хуже лидера": 2, "мало данных": 3}
+    rows.sort(key=lambda r: (order[r["verdict"]], -(r["cr_click_reg"] or 0)))
+    return {"items": rows, "note": "Сравнивай ленды при похожем трафике (тот же GEO, источник, креативы). Выбрать лидера можно только при достаточной выборке."}
+
+
+def available_filters(db: Session) -> dict:
+    from sqlalchemy import func
+    lo, hi = db.query(func.min(StatRow.day), func.max(StatRow.day)).one()
+    geos = sorted({g for (g,) in db.query(StatRow.geo).distinct() if g})
+    return {"date_min": lo.isoformat() if lo else None, "date_max": hi.isoformat() if hi else None, "geos": geos,
+            "sources": sorted({s for (s,) in db.query(StatRow.source).distinct()})}

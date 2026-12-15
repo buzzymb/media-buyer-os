@@ -687,15 +687,43 @@ def delete_batch(batch_id: int, confirm: bool = Query(False), db: Session = Depe
     return {"deleted": True}
 
 
+def _period(days: int | None, date_from: str | None, date_to: str | None) -> tuple[date | None, date | None]:
+    f = date.fromisoformat(date_from) if date_from else (date.today() - timedelta(days=days) if days else None)
+    t = date.fromisoformat(date_to) if date_to else None
+    return f, t
+
+
 @router.get("/stats/grouped")
-def grouped(by: str = "creative", geo: str | None = None, days: int | None = None, db: Session = Depends(get_db),
-            user: User = Depends(viewer)):
-    return stats.grouped(db, by=by, geo=geo, date_from=date.today() - timedelta(days=days) if days else None)
+def grouped(by: str = "creative", geo: str | None = None, days: int | None = None, date_from: str | None = None,
+            date_to: str | None = None, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    f, t = _period(days, date_from, date_to)
+    return stats.grouped(db, by=by, geo=geo or None, date_from=f, date_to=t)
 
 
 @router.get("/stats/ranking")
-def ranking(primary: str | None = None, geo: str | None = None, db: Session = Depends(get_db), user: User = Depends(viewer)):
-    return stats.rank_creatives(db, primary=primary, geo=geo)
+def ranking(primary: str | None = None, geo: str | None = None, days: int | None = None, date_from: str | None = None,
+            date_to: str | None = None, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    f, t = _period(days, date_from, date_to)
+    return stats.rank_creatives(db, primary=primary, geo=geo or None, date_from=f, date_to=t)
+
+
+@router.get("/stats/landing-ranking")
+def landing_ranking(geo: str | None = None, days: int | None = None, date_from: str | None = None, date_to: str | None = None,
+                    db: Session = Depends(get_db), user: User = Depends(viewer)):
+    f, t = _period(days, date_from, date_to)
+    return stats.rank_landings(db, geo=geo or None, date_from=f, date_to=t)
+
+
+@router.get("/stats/funnel")
+def funnel(geo: str | None = None, days: int | None = None, date_from: str | None = None, date_to: str | None = None,
+           db: Session = Depends(get_db), user: User = Depends(viewer)):
+    f, t = _period(days, date_from, date_to)
+    return stats.funnel_totals(db, geo=geo or None, date_from=f, date_to=t)
+
+
+@router.get("/stats/filters")
+def stat_filters(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return stats.available_filters(db)
 
 
 class StatSettingsIn(BaseModel):

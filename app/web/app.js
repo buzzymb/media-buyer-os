@@ -34,7 +34,7 @@ const SECTIONS = [
   ["БИБЛИОТЕКИ", null],
   ["creatives", "Creative Library"], ["approaches", "Approach Library"], ["landings", "Landing Library"], ["knowledge", "Knowledge Base"],
   ["АНАЛИТИКА", null],
-  ["cranalytics", "Creative Analytics"], ["lanalytics", "Landing Analytics"], ["funnel", "Funnel Analytics"], ["experiments", "Experiments"], ["reports", "Reports"], ["aio", "AIO (трекер)"],
+  ["cranalytics", "Рейтинг креативов"], ["lanalytics", "Рейтинг лендингов"], ["funnel", "Воронка"], ["experiments", "Experiments"], ["reports", "Reports"], ["aio", "AIO (трекер)"],
   ["КОМАНДА", null],
   ["weeek", "WEEEK"], ["team", "Команда"], ["research", "Research", "этап 6"],
   ["СИСТЕМА", null],
@@ -464,21 +464,44 @@ async function drawChecks(code) {
 async function lTask(code) { try { const r = await api("/tasks/prepare", {body: {request: "Подготовь задачу на исправление проблем лендинга " + code, kind: "landing_fix", landing_code: code}}); showDraft(r); } catch (e) { alertBox(e.message); } }
 
 // ---------------- Аналитика ----------------
+const METRIC_RU = {spend: "Расход", impressions: "Показы", link_clicks: "Клики", clicks: "Клики (все)", lpv: "Просм. ленда", leads: "Лиды", registrations: "Реги", ftd: "Депы", revenue: "Доход",
+  ctr: "CTR, %", cr_click_reg: "Клик→рега, %", cr_reg_ftd: "Рега→деп, %", cpa_ftd: "Цена депа", cpa_reg: "Цена реги", cpl: "Цена лида", roi: "ROI, %", profit: "Прибыль"};
+const BY_RU = {creative: "Креатив", landing: "Лендинг", combo: "Креатив + ленд", approach: "Подход", format: "Формат", geo: "GEO", account: "Аккаунт", device: "Устройство", version: "Версия креатива", source: "Источник", campaign: "Кампания"};
+let STATF = {days: "30", geo: "", from: "", to: ""};
+async function filterBar(el, onChange) {
+  const f = await api("/stats/filters").catch(() => ({geos: []}));
+  el.innerHTML = `<div class="row" style="align-items:center">Период ${[["7", "7 дн"], ["14", "14 дн"], ["30", "30 дн"], ["90", "90 дн"], ["", "всё время"]].map(([d, n]) => `<button class="${STATF.days === d && !STATF.from ? "" : "sec"}" data-d="${d}">${n}</button>`).join("")}
+  или с <input type="date" id="ff" value="${esc(STATF.from)}"> по <input type="date" id="ft2" value="${esc(STATF.to)}">
+  GEO <select id="fg"><option value="">все</option>${(f.geos || []).map((g) => `<option ${g === STATF.geo ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
+  <span class="small muted">${f.date_min ? `данные есть с ${esc(f.date_min)} по ${esc(f.date_max)}` : "данных пока нет: загрузи отчёт"}</span></div>`;
+  el.querySelectorAll("button[data-d]").forEach((b) => b.onclick = () => { STATF.days = b.dataset.d; STATF.from = STATF.to = ""; filterBar(el, onChange); onChange(); });
+  $("#ff", el).onchange = $("#ft2", el).onchange = () => { STATF.from = $("#ff", el).value; STATF.to = $("#ft2", el).value; filterBar(el, onChange); onChange(); };
+  $("#fg", el).onchange = () => { STATF.geo = $("#fg", el).value; onChange(); };
+}
+const statQS = () => `geo=${encodeURIComponent(STATF.geo)}${STATF.from || STATF.to ? `&date_from=${STATF.from}&date_to=${STATF.to}` : STATF.days ? `&days=${STATF.days}` : ""}`;
 VIEWS.cranalytics = async (v) => {
   const s = await api("/stats/settings");
-  v.innerHTML = `<h1>Creative Analytics</h1><div class="row">Основная метрика <select id="pm">${Object.entries(s.primary_options).map(([k, n]) => `<option value="${k}" ${k === s.primary_metric ? "selected" : ""}>${n}</option>`).join("")}</select>
-  Источник конверсий <select id="cs">${["tracker", "affiliate", "meta"].map((k) => `<option ${k === s.conversion_source ? "selected" : ""}>${k}</option>`).join("")}</select>
-  <input id="rgeo" placeholder="GEO" size="4"><button id="rgo">Обновить</button><button id="imp">Загрузить отчёт (AIO, Meta…)</button><button class="sec" id="map">Сопоставление объявлений</button></div>
+  v.innerHTML = `<h1>Рейтинг креативов</h1>
+  <div class="row"><button id="imp">Загрузить отчёт (AIO, Meta…)</button><button class="sec" id="map">Сопоставление объявлений</button></div>
+  <div id="fbar"></div>
+  <div class="row small">Главная метрика <select id="pm">${Object.entries(s.primary_options).map(([k, n]) => `<option value="${k}" ${k === s.primary_metric ? "selected" : ""}>${n}</option>`).join("")}</select>
+  Депы/реги брать из <select id="cs">${[["tracker", "трекера (AIO)"], ["affiliate", "партнёрки"], ["meta", "Meta"]].map(([k, n]) => `<option value="${k}" ${k === s.conversion_source ? "selected" : ""}>${n}</option>`).join("")}</select></div>
   <div id="rk"></div>`;
   const load = async () => {
-    await api("/stats/settings", {body: {primary_metric: $("#pm").value, conversion_source: $("#cs").value}});
-    const r = await api(`/stats/ranking?geo=${encodeURIComponent($("#rgeo").value)}`);
-    const sc = ["attention", "hook", "engagement", "hold", "conversion", "acquisition_cost", "confidence", "stability", "fatigue", "data_quality"];
-    $("#rk").innerHTML = `<div class="small muted">${esc(r.method)}</div><div class="card" style="overflow:auto"><table><tr><th>Креатив</th><th>Категория</th><th>${esc(r.primary_label)}</th><th>Конв.</th><th>Spend</th>${sc.map((k) => `<th>${k}</th>`).join("")}<th>Объяснение</th></tr>
-    ${r.items.map((i) => `<tr><td><a href="#creatives/${esc(i.creative)}">${esc(i.creative)}</a></td><td>${tag(catName(i.category), {confirmed: "t-ok", failed: "t-bad", promising: "t-warn"}[i.category] || "")}</td><td class="num">${fmt(i.primary_value)}</td><td class="num">${fmt(i.conversions)}</td><td class="num">${fmt(i.spend)}</td>${sc.map((k) => `<td class="num">${fmt(i.scores[k], 0)}</td>`).join("")}<td class="small">${i.explanation.map(esc).join("<br>")}</td></tr>`).join("") || "<tr><td colspan=16 class='muted'>Нет статистики. Импортируйте CSV.</td></tr>"}</table></div>`;
+    const r = await api(`/stats/ranking?${statQS()}`);
+    const groups = [["confirmed", "✅ Заходят (подтверждено)", "t-ok"], ["promising", "🌱 Похоже, заходят (надо добрать данных)", "t-warn"], ["retest", "🔁 Были хороши, стоит перепроверить", "t-warn"],
+      ["insufficient", "❓ Пока мало данных", ""], ["outdated", "🕰 Давно не крутились", ""], ["failed", "❌ Не зашли", "t-bad"]];
+    const sc = {attention: "Внимание (CTR)", hook: "Цепляет (3 сек)", engagement: "Клики", hold: "Досматривают", conversion: "Конверсия", acquisition_cost: "Цена результата", confidence: "Уверенность", stability: "Стабильность", fatigue: "Выгорание", data_quality: "Качество данных"};
+    $("#rk").innerHTML = `<div class="row">${groups.map(([k, n, c]) => { const x = r.items.filter((i) => i.category === k).length; return x ? tag(`${n}: ${x}`, c) : ""; }).join(" ")}</div>
+    ${groups.map(([k, n]) => { const items = r.items.filter((i) => i.category === k); return items.length ? `<h2>${n}</h2><div class="card"><table><tr><th>Креатив</th><th>${esc(r.primary_label)}</th><th>Конверсий</th><th>Расход</th><th>Дней</th><th>Почему так</th><th></th></tr>
+      ${items.map((i, n) => `<tr><td><a href="#creatives/${esc(i.creative)}">${esc(i.creative)}</a></td><td class="num">${fmt(i.primary_value)}</td><td class="num">${fmt(i.conversions)}</td><td class="num">${fmt(i.spend)}</td><td class="num">${i.days}</td><td class="small">${i.explanation.map(esc).join("<br>")}</td>
+      <td><details><summary class="small">оценки</summary><div class="small">${Object.entries(sc).map(([key, label]) => `${label}: <b>${fmt(i.scores[key], 0)}</b>`).join("<br>")}</div></details></td></tr>`).join("")}</table></div>` : ""; }).join("") || "<div class='muted'>Статистики за этот период нет. Нажми «Загрузить отчёт».</div>"}
+    <div class="small muted">${esc(r.method)} Оценки — от 0 до 100, сравнение с остальными твоими креативами.</div>`;
   };
-  $("#rgo").onclick = () => guard(v, load);
+  const saveAndLoad = async () => { await api("/stats/settings", {body: {primary_metric: $("#pm").value, conversion_source: $("#cs").value}}); await load(); };
+  $("#pm").onchange = $("#cs").onchange = () => guard(v, saveAndLoad);
   $("#imp").onclick = csvForm; $("#map").onclick = adMapView;
+  await filterBar($("#fbar"), () => guard(v, load));
   await load();
 };
 const catName = (c) => ({confirmed: "подтверждённый результат", promising: "перспективная гипотеза", insufficient: "недостаточно данных", failed: "неудачный тест", outdated: "устаревший результат", retest: "требуется повторная проверка"}[c] || c);
@@ -507,18 +530,38 @@ async function adMapView() {
   $("#ca").onclick = async () => { await api("/stats/admap/confirm-all", {method: "POST"}); adMapView(); };
 }
 VIEWS.lanalytics = async (v) => {
-  const r = await api("/stats/grouped?by=landing");
-  v.innerHTML = `<h1>Landing Analytics</h1><div class="small muted">Конверсия лендингов сравнима только при похожем трафике и достаточной выборке. Исторически лучший лендинг не гарантированно лучший для нового теста.</div>${groupTable(r)}`;
+  v.innerHTML = `<h1>Рейтинг лендингов</h1><div class="small muted">Какой ленд лучше превращает клики в реги и депы. Сравнивай при похожем трафике (тот же GEO и источник).</div><div id="fbar"></div><div id="lr"></div>`;
+  const load = async () => {
+    const r = await api(`/stats/landing-ranking?${statQS()}`);
+    const vc = {"лидер": "t-ok", "на уровне лидера": "t-ok", "хуже лидера": "t-bad", "мало данных": ""};
+    $("#lr").innerHTML = `<div class="card"><table><tr><th>Ленд</th><th>Вердикт</th><th>Клики</th><th>Реги</th><th>Клик→рега</th><th>Депы</th><th>Рега→деп</th><th>Цена депа</th><th>Почему</th></tr>
+    ${r.items.map((i) => `<tr><td>${i.in_library ? `<a href="#landings/${esc(i.landing)}">${esc(i.landing)}</a>` : esc(i.landing)} <span class="small muted">${esc(i.name || "")}</span> ${testTag(i.has_test_data)}</td><td>${tag(i.verdict, vc[i.verdict])}</td><td class="num">${fmt(i.clicks)}</td><td class="num">${fmt(i.registrations)}</td>
+    <td class="num">${i.cr_click_reg == null ? "—" : fmt(i.cr_click_reg, 2) + "%"}${i.ci95 ? `<div class="small muted">${i.ci95[0]}–${i.ci95[1]}%</div>` : ""}</td><td class="num">${fmt(i.ftd)}</td><td class="num">${i.cr_reg_ftd == null ? "—" : fmt(i.cr_reg_ftd, 2) + "%"}</td><td class="num">${fmt(i.cpa_ftd)}</td><td class="small">${i.explanation.map(esc).join("<br>")}</td></tr>`).join("") || "<tr><td colspan=9 class='muted'>Нет данных за период</td></tr>"}</table></div><div class="small muted">${esc(r.note)} Серые цифры под конверсией — диапазон, в котором она реально может быть (95%).</div>`;
+  };
+  await filterBar($("#fbar"), () => guard(v, load));
+  await load();
 };
 VIEWS.funnel = async (v) => {
-  v.innerHTML = `<h1>Funnel Analytics</h1><div class="row">Разрез <select id="fb">${["creative", "landing", "combo", "approach", "format", "geo", "account", "device", "version"].map((k) => `<option>${k}</option>`).join("")}</select><input id="fd" placeholder="дней" size="4"><button id="fgo">Показать</button></div><div id="ft"></div>`;
-  const load = async () => { const r = await api(`/stats/grouped?by=${$("#fb").value}${$("#fd").value ? "&days=" + $("#fd").value : ""}`); $("#ft").innerHTML = groupTable(r); };
-  $("#fgo").onclick = () => guard(v, load); await load();
+  v.innerHTML = `<h1>Воронка</h1><div id="fbar"></div><div id="fv"></div>
+  <h2>Разбивка</h2><div class="row">по <select id="fb">${Object.entries(BY_RU).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></div><div id="ft"></div>`;
+  const load = async () => {
+    const [f, g] = await Promise.all([api(`/stats/funnel?${statQS()}`), api(`/stats/grouped?by=${$("#fb").value}&${statQS()}`)]);
+    const max = Math.max(...f.steps.map((x) => x.value), 1);
+    $("#fv").innerHTML = f.steps.length ? `<div class="card">${f.steps.map((x) => `<div style="margin:6px 0"><div class="small"><b>${esc(x.name)}</b>: ${fmt(x.value)} ${x.from_prev_pct != null ? `<span class="muted">(${fmt(x.from_prev_pct, 2)}% от прошлого шага)</span>` : ""} ${x.cost_per ? `<span class="muted">· цена ${fmt(x.cost_per)}</span>` : ""} ${f.weakest_step === x.name ? tag("самое узкое место", "t-warn") : ""}</div>
+      <div style="height:14px;background:var(--acc);opacity:.8;border-radius:3px;width:${Math.max(1, Math.log10(x.value + 1) / Math.log10(max + 1) * 100)}%"></div></div>`).join("")}
+      <div class="small" style="margin-top:8px">Расход: <b>${fmt(f.spend)}</b> · Доход: <b>${fmt(f.revenue)}</b> · Прибыль: <b>${fmt(f.profit)}</b> · ROI: <b>${f.roi == null ? "—" : fmt(f.roi) + "%"}</b> ${f.has_test_data ? testTag(true) : ""}</div>
+      <div class="small muted">${esc(f.note)} Полоски в логарифмическом масштабе, иначе мелкие шаги не видно.</div></div>` : "<div class='muted'>Нет данных за период</div>";
+    $("#ft").innerHTML = groupTable(g);
+  };
+  $("#fb").onchange = () => guard(v, load);
+  await filterBar($("#fbar"), () => guard(v, load));
+  await load();
 };
 function groupTable(r) {
   const k = ["spend", "impressions", "link_clicks", "lpv", "leads", "registrations", "ftd", "revenue", "ctr", "cr_click_reg", "cr_reg_ftd", "cpa_ftd", "roi"];
-  return `<div class="small muted">Конверсии из: ${esc(r.conversion_source)}. ${esc(r.unmapped_rows_note || "")}</div><div class="card" style="overflow:auto"><table><tr><th>${esc(r.by)}</th>${k.map((x) => `<th>${x}</th>`).join("")}<th>Источники</th><th>Сопоставление</th></tr>
-  ${r.items.map((i) => `<tr><td class="mono">${esc(i.key)} ${testTag(i.has_test_data)}</td>${k.map((x) => `<td class="num">${fmt(i.metrics[x])}</td>`).join("")}<td>${esc(i.sources.join(","))}</td><td>${esc(i.mapping.join(","))}</td></tr>`).join("") || "<tr><td class='muted' colspan=16>нет данных</td></tr>"}</table></div>`;
+  return `<div class="card" style="overflow:auto"><table><tr><th>${esc(BY_RU[r.by] || r.by)}</th>${k.map((x) => `<th>${METRIC_RU[x] || x}</th>`).join("")}</tr>
+  ${r.items.map((i) => `<tr><td class="mono">${esc(i.key)} ${testTag(i.has_test_data)}</td>${k.map((x) => `<td class="num">${fmt(i.metrics[x])}</td>`).join("")}</tr>`).join("") || "<tr><td class='muted' colspan=14>нет данных</td></tr>"}</table></div>
+  ${r.unmapped_rows_note ? `<div class="small muted">${esc(r.unmapped_rows_note)}. Открой «Сопоставление объявлений» в рейтинге креативов.</div>` : ""}`;
 }
 VIEWS.experiments = async (v) => {
   const r = await api("/experiments");
