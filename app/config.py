@@ -88,6 +88,9 @@ class Settings:
     telegram_bot_token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN", ""))
 
     # Лендинги
+    # Автопроверка лендингов: раз в N часов (0 — выключено)
+    landing_monitor_hours: float = field(default_factory=lambda: float(_env("LANDING_MONITOR_HOURS", "6")))
+    landing_slow_sec: float = field(default_factory=lambda: float(_env("LANDING_SLOW_SEC", "3")))
     landing_fetch_timeout: float = field(default_factory=lambda: float(_env("LANDING_FETCH_TIMEOUT", "20")))
     landing_allowed_domains: list[str] = field(default_factory=lambda: [d.strip().lower() for d in _env("LANDING_ALLOWED_DOMAINS", "").split(",") if d.strip()])
 

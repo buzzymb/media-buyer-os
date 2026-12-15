@@ -208,6 +208,24 @@ class LandingVersion(Base):
     __table_args__ = (UniqueConstraint("landing_id", "version"),)
 
 
+class LandingCheck(Base):
+    """Результат автопроверки лендинга по расписанию (или по кнопке)."""
+    __tablename__ = "landing_checks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    landing_id: Mapped[int] = mapped_column(ForeignKey("landings.id"), index=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    load_time_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
+    final_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    text_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_changed: Mapped[bool] = mapped_column(Boolean, default=False)
+    new_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    broken_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    alerts: Mapped[list] = mapped_column(JSON, default=list)
+    trigger: Mapped[str] = mapped_column(String(20), default="schedule")  # schedule|manual
+
+
 # ---------------- Statistics ----------------
 
 class ImportBatch(Base):

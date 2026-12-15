@@ -17,7 +17,7 @@ def tmp_root(tmp_path_factory):
 @pytest.fixture(scope="session")
 def client(tmp_root):
     os.environ.update({
-        "TEST_MODE": "true", "DATABASE_URL": os.getenv("TEST_DATABASE_URL") or f"sqlite:///{tmp_root / 'test.db'}", "STORAGE_DIR": str(tmp_root / "storage"),
+        "TEST_MODE": "true", "LANDING_MONITOR_HOURS": "0", "DATABASE_URL": os.getenv("TEST_DATABASE_URL") or f"sqlite:///{tmp_root / 'test.db'}", "STORAGE_DIR": str(tmp_root / "storage"),
         "ADMIN_TOKEN": "test-admin-token-123", "ANTHROPIC_API_KEY": "", "WEEEK_API_TOKEN": "",
         "IMPORT_ROOTS": str(tmp_root / "import"), "EMBEDDINGS_PROVIDER": "local", "STT_PROVIDER": "none",
     })

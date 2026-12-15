@@ -25,6 +25,12 @@ def create_app() -> FastAPI:
         ensure_admin(db)
     app = FastAPI(title="Media Buyer OS — Brain", version="0.1.0")
     app.include_router(router)
+
+    @app.on_event("startup")
+    def _start_monitor():
+        from .services import monitor
+        monitor.start_scheduler(SessionLocal)
+
     app.mount("/static", StaticFiles(directory=WEB), name="static")
 
     @app.get("/", include_in_schema=False)

@@ -378,6 +378,12 @@ def prepare_landing_task(db: Session, request: str, *, user_id: int | None = Non
     elif "техн" in focus:
         issues = [i for i in issues if i["area"] == "tech"] or issues
     lstats = stats.landing_stats(db, landing.code)["items"] if landing else []
+    if landing:
+        from .monitor import last_check
+        lc = last_check(db, landing.id)
+        if lc and lc.alerts:
+            issues = [{"area": "tech", "problem": a, "evidence": f"автопроверка {lc.checked_at:%Y-%m-%d %H:%M}", "severity": "high" if not lc.ok else "medium",
+                       "fix": "проверить и исправить"} for a in lc.alerts] + list(issues)
     rule = _assign(db, kind, geo, None)
     changes = "\n".join(f"- [{i['severity']}] {i['problem']} → {i['fix']}" for i in issues) or "- уточнить перечень изменений"
     evidence = "\n".join(f"- {i['problem']}: {i['evidence']}" for i in issues[:15]) or "- данных анализа нет: сначала выполните analyze_landing"

@@ -304,10 +304,21 @@ function flatCats(nodes, out = []) { (nodes || []).forEach((n) => { out.push(n);
 // ---------------- Лендинги ----------------
 VIEWS.landings = async (v, code) => {
   if (code) return landingCard(v, code);
-  const r = await api("/landings");
-  v.innerHTML = `<h1>Landing Library</h1><div class="row"><button id="lnew">+ Лендинг</button><button class="sec" id="lcmp">Сравнить</button></div>
-  <div class="card"><table><thead><tr><th>Код</th><th>Название</th><th>URL</th><th>GEO</th><th>Тип</th><th>Версий</th></tr></thead><tbody>
-  ${r.results.map((l) => `<tr class="click" onclick="location.hash='landings/${esc(l.code)}'"><td class="mono">${esc(l.code)} ${testTag(l.is_test)}</td><td>${esc(l.name)}</td><td class="small">${esc(l.url || "HTML")}</td><td>${esc(l.geo || "")}</td><td>${esc(l.page_type || "")}</td><td class="num">${l.versions}</td></tr>`).join("") || "<tr><td colspan=6 class='muted'>пусто</td></tr>"}</tbody></table></div>`;
+  const [r, mon] = await Promise.all([api("/landings"), api("/landings/monitor")]);
+  const lastBy = Object.fromEntries(mon.items.map((x) => [x.code, x.last]));
+  const bad = mon.items.filter((x) => x.last && x.last.alerts.length);
+  const state = (l) => { const c = lastBy[l.code]; if (!l.url) return "<span class='muted small'>без адреса</span>"; if (!c) return "<span class='muted small'>ещё не проверялся</span>";
+    return `${!c.ok ? tag("не работает", "t-bad") : c.alerts.length ? tag("есть проблемы: " + c.alerts.length, "t-warn") : tag("всё ок", "t-ok")} <span class="muted small">${esc(c.checked_at.slice(0, 16).replace("T", " "))}</span>`; };
+  v.innerHTML = `<h1>Landing Library</h1><div class="row"><button id="lnew">+ Лендинг</button><button class="sec" id="lrun">Проверить все сейчас</button><button class="sec" id="lcmp">Сравнить</button>
+  <span class="small muted">${mon.interval_hours > 0 ? `Автопроверка лендов с адресом: раз в ${mon.interval_hours} ч (пока программа запущена)` : "Автопроверка выключена"}</span></div><div id="lrunres"></div>
+  ${bad.length ? `<div class="card" style="border-color:var(--warn);margin-bottom:10px"><h2>⚠️ Требуют внимания (${bad.length})</h2>${bad.map((x) => `<div class="tlink" onclick="location.hash='landings/${esc(x.code)}'"><b>${esc(x.code)}</b> ${esc(x.name)}: ${x.last.alerts.map(esc).join("; ")}</div>`).join("")}</div>` : ""}
+  <div class="card"><table><thead><tr><th>Код</th><th>Название</th><th>URL</th><th>GEO</th><th>Тип</th><th>Версий</th><th>Состояние</th></tr></thead><tbody>
+  ${r.results.map((l) => `<tr class="click" onclick="location.hash='landings/${esc(l.code)}'"><td class="mono">${esc(l.code)} ${testTag(l.is_test)}</td><td>${esc(l.name)}</td><td class="small">${esc(l.url || "HTML")}</td><td>${esc(l.geo || "")}</td><td>${esc(l.page_type || "")}</td><td class="num">${l.versions}</td><td>${state(l)}</td></tr>`).join("") || "<tr><td colspan=7 class='muted'>пусто</td></tr>"}</tbody></table></div>`;
+  $("#lrun").onclick = async (ev) => {
+    const b = ev.target; b.disabled = true; b.textContent = "Проверяю… (по 10–30 сек на ленд)";
+    try { const x = await api("/landings/monitor/run", {method: "POST"}); $("#lrunres").innerHTML = `<div class="banner">Проверено: ${x.checked}, с проблемами: ${x.with_problems}${x.skipped_without_url ? `, без адреса (пропущены): ${x.skipped_without_url}` : ""}.</div>`; setTimeout(route, 1500); }
+    catch (e) { $("#lrunres").innerHTML = errBox(e); b.disabled = false; b.textContent = "Проверить все сейчас"; }
+  };
   $("#lnew").onclick = () => {
     modal(`<h1>Новый лендинг</h1><p class="muted">Импорт собственного HTML или анализ разрешённого URL. Формы не отправляются.</p><form id="lf" class="grid g2">
     <label class="f">Название<input name="name" required></label><label class="f">URL<input name="url" placeholder="https://"></label>
@@ -324,7 +335,7 @@ async function landingCard(v, code) {
   const an = last.analysis || {}, s = last.structure || {}, t = last.tech || {};
   v.innerHTML = `<h1><a href="#landings">Landing Library</a> / ${esc(l.code)} ${testTag(l.is_test)}</h1>
   <div class="row">${l.url ? `<button onclick="lAnalyze('${esc(code)}',true)">Обновить по URL и проанализировать</button>` : ""}<button class="sec" onclick="lAnalyze('${esc(code)}',false)">Переанализировать</button>
-  <button class="sec" onclick="lTask('${esc(code)}')">Подготовить задачу на исправления</button></div>
+  ${l.url ? `<button class="sec" onclick="lCheck('${esc(code)}')">Проверить сейчас (жив ли, скорость, битые ссылки)</button>` : ""}<button class="sec" onclick="lTask('${esc(code)}')">Поставить задачу на доработку</button></div><div id="lchk"></div>
   <div class="grid g2"><div class="card"><h2>Версия ${last.version ?? "—"} ${tag(an.method || "—")}</h2><table>
   ${[["URL", l.url], ["GEO/язык", `${l.geo || "—"}/${l.language || "—"}`], ["Title", s.title], ["H1", (s.h1 || []).join(" | ")], ["Блоков", (s.blocks || []).length], ["CTA", (s.ctas || []).map((c) => c.text).join(" | ")], ["Формы", (s.forms || []).map((f) => f.fields.map((x) => x.name).join(",")).join(" ; ")], ["Слов", s.word_count], ["Viewport", s.has_viewport_meta ? "да" : "нет"], ["Дисклеймеры", (s.disclaimers_found || []).join(", ") || "не найдены"]].map(([k, x]) => `<tr><th style="width:120px">${k}</th><td>${fmt(x)}</td></tr>`).join("")}</table></div>
   <div class="card"><h2>Технические данные</h2>${t.status ? `<table>${[["HTTP", t.status], ["HTTPS", t.https ? "да" : "нет"], ["Редиректы", (t.redirect_chain || []).map((x) => x.status).join(" → ")], ["Загрузка HTML, с", t.load_time_sec], ["Размер, КБ", t.size_bytes ? Math.round(t.size_bytes / 1024) : null], ["Битые ресурсы", (t.resources?.broken || []).length + " из " + (t.resources?.checked ?? 0)], ["Краулер = пользователь", t.crawler_consistency?.same_content === undefined ? "—" : t.crawler_consistency.same_content ? "да" : "НЕТ"], ["LCP/CLS", t.pagespeed?.available ? `${fmt(t.pagespeed.lab.lcp_ms)} мс / ${fmt(t.pagespeed.lab.cls, 3)}` : (t.pagespeed?.note || "—")]].map(([k, x]) => `<tr><th style="width:170px">${k}</th><td>${fmt(x)}</td></tr>`).join("")}</table>` : "<span class='muted'>Импортирован HTML без URL — технический анализ недоступен</span>"}</div></div>
@@ -332,9 +343,20 @@ async function landingCard(v, code) {
   ${(an.claim_flags || []).map((f) => `<div>${tag("утверждение", "t-warn")} ${esc(f.issue)}: «${esc(f.match)}»</div>`).join("")}</div>
   ${an.ai ? `<h2>AI-анализ</h2><div class="card"><table>${Object.entries(an.ai).filter(([k]) => !["issues", "claims"].includes(k)).map(([k, x]) => `<tr><th style="width:170px">${esc(k)}</th><td>${fmt(Array.isArray(x) ? x.join(" · ") : x)}</td></tr>`).join("")}</table></div>` : ""}
   <h2>История версий</h2><div class="card">${l.history.map((h) => `<div class="mono">v${h.version} · ${esc(h.created_at)} · ${esc(h.source)} · ${esc(h.hash)}</div>`).join("")}</div>
-  <h2>Статистика</h2><div class="card">${l.statistics.items.length ? statTable(l.statistics.items[0]) : "<span class='muted'>нет данных</span>"}<div class="small muted">${esc(l.statistics.note)}</div></div>`;
+  <h2>Статистика</h2><div class="card">${l.statistics.items.length ? statTable(l.statistics.items[0]) : "<span class='muted'>нет данных</span>"}<div class="small muted">${esc(l.statistics.note)}</div></div><div id="lchecks"></div>`;
+  drawChecks(code);
 }
 async function lAnalyze(code, refresh) { modal("<div class='muted'>Анализ…</div>"); try { await api(`/landings/${code}/analyze`, {body: {refresh}}); closeModal(); route(); } catch (e) { modal(errBox(e)); } }
+async function lCheck(code) {
+  $("#lchk").innerHTML = "<span class='muted'>Проверяю…</span>";
+  try { const c = await api(`/landings/${code}/check`, {method: "POST"}); $("#lchk").innerHTML = `<div class="banner">${c.alerts.length ? "Найдено: " + c.alerts.map(esc).join("; ") : "Всё ок: страница открывается, проблем не найдено."}</div>`; drawChecks(code); }
+  catch (e) { $("#lchk").innerHTML = errBox(e); }
+}
+async function drawChecks(code) {
+  const el = $("#lchecks"); if (!el) return;
+  const rows = await api(`/landings/${code}/checks`);
+  el.innerHTML = rows.length ? `<h2>История автопроверок</h2><div class="card"><table><tr><th>Когда</th><th>Как</th><th>HTTP</th><th>Скорость, с</th><th>Битых</th><th>Что нашли</th></tr>${rows.map((c) => `<tr><td class="muted">${esc(c.checked_at.slice(0, 16).replace("T", " "))}</td><td>${c.trigger === "schedule" ? "авто" : "вручную"}</td><td>${c.ok ? esc(c.status) : tag(c.status || "нет ответа", "t-bad")}</td><td class="num">${fmt(c.load_time_sec, 2)}</td><td class="num">${c.broken_count ?? "—"}</td><td class="small">${c.alerts.length ? c.alerts.map(esc).join("<br>") : "<span class='muted'>всё ок</span>"}</td></tr>`).join("")}</table></div>` : "";
+}
 async function lTask(code) { try { const r = await api("/tasks/prepare", {body: {request: "Подготовь задачу на исправление проблем лендинга " + code, kind: "landing_fix", landing_code: code}}); showDraft(r); } catch (e) { alertBox(e.message); } }
 
 // ---------------- Аналитика ----------------

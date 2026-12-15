@@ -16,11 +16,11 @@ from .. import llm
 from ..agent import core as agent
 from ..agent import tools as T
 from ..config import settings
-from ..services import aio
+from ..services import aio, monitor
 from ..db import get_db
 from ..models import (AdCreativeMap, Approach, ApproachCategory, ApproachClassification, AssignmentRule, AuditLog,
                       Conversation, Creative, Experiment, ImportBatch, KnowledgeEntry, Landing, MemoryItem,
-                      PendingAction, StatRow, TaskDraft, TaskTemplate, User, WeeekTask)
+                      LandingCheck, PendingAction, StatRow, TaskDraft, TaskTemplate, User, WeeekTask)
 from ..security import ROLES, audit, current_user, hash_token, new_token, require_role
 from ..services import (approaches as appr, creatives as cr, experiments as exps, knowledge as kb, landings as ld,
                         search as srch, stats, tasks as tk, video, weeek)
@@ -569,6 +569,36 @@ class LandingAnalyzeIn(BaseModel):
 @router.post("/landings/{code}/analyze")
 def analyze_landing(code: str, body: LandingAnalyzeIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
     return call(db, user, "analyze_landing", {"code": code, **body.model_dump()})
+
+
+@router.get("/landings/monitor")
+def landing_monitor(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return {"interval_hours": settings.landing_monitor_hours, "items": monitor.overview(db)}
+
+
+@router.post("/landings/monitor/run")
+def landing_monitor_run(db: Session = Depends(get_db), user: User = Depends(buyer)):
+    res = monitor.run_all(db, trigger="manual")
+    audit(db, "landing:monitor_run", res, user=user)
+    db.commit()
+    return res
+
+
+@router.post("/landings/{code}/check")
+def landing_check(code: str, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    l = db.query(Landing).filter_by(code=code).first() or _404("Лендинг")
+    if not l.url:
+        raise HTTPException(400, "У этого лендинга нет адреса (загружен как HTML-файл), проверять нечего")
+    c = monitor.check_landing(db, l, trigger="manual")
+    db.commit()
+    return monitor.check_dict(c)
+
+
+@router.get("/landings/{code}/checks")
+def landing_checks(code: str, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    l = db.query(Landing).filter_by(code=code).first() or _404("Лендинг")
+    rows = db.query(LandingCheck).filter_by(landing_id=l.id).order_by(LandingCheck.checked_at.desc()).limit(50).all()
+    return [monitor.check_dict(c) for c in rows]
 
 
 @router.get("/landings/{code}")
