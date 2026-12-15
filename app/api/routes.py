@@ -17,7 +17,7 @@ from .. import llm
 from ..agent import core as agent
 from ..agent import tools as T
 from ..config import settings
-from ..services import aio, analysis_queue, monitor, recommend
+from ..services import aio, analysis_queue, digest, monitor, recommend, research, scheduler, telegram
 from ..db import get_db
 from ..models import (AdCreativeMap, Approach, ApproachCategory, ApproachClassification, AssignmentRule, AuditLog,
                       Conversation, Creative, Experiment, ImportBatch, KnowledgeEntry, Landing, MemoryItem,
@@ -62,7 +62,7 @@ def status(db: Session = Depends(get_db), user: User = Depends(viewer)):
             "weeek": weeek.status(db),
             "meta": {"connected": False, "note": "Этап 4. Сейчас статистика Meta импортируется через CSV."},
             "tracker": {"connected": aio.configured(), "note": "AIO: справочники кампаний и лендингов через Data API; статистика — загрузкой отчётов CSV/Excel." if aio.configured() else "AIO не подключён (AIO_TOKEN в .env). Статистика загружается отчётами CSV/Excel."},
-            "telegram": {"connected": bool(settings.telegram_bot_token), "note": "Этап 6"},
+            "telegram": {"connected": bool(settings.telegram_bot_token), "note": "бот работает, сводка по расписанию" if settings.telegram_bot_token else "ТЕСТОВЫЙ РЕЖИМ: тестовый чат в разделе «Сводка и Telegram». Для настоящего бота нужен TELEGRAM_BOT_TOKEN"},
             "database": {"url": settings.database_url.split("@")[-1].split("///")[-1]},
         },
         "agent_mode": agent.get_mode(db), "pending_actions": T.count_pending(db),
@@ -1280,3 +1280,101 @@ def aio_sync(db: Session = Depends(get_db), user: User = Depends(buyer)):
 @router.get("/aio/campaigns")
 def aio_campaigns(db: Session = Depends(get_db), user: User = Depends(viewer)):
     return aio.stored(db, "campaigns")
+
+
+# ---------------- Сводка, Telegram, расписание ----------------
+
+@router.get("/digest")
+def get_digest(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return {**digest.build(db), "settings": scheduler.get_settings(db), "telegram_live": telegram.live(),
+            "chats": telegram.chats(db)}
+
+
+@router.post("/digest/send")
+def digest_send(db: Session = Depends(get_db), user: User = Depends(buyer)):
+    n = scheduler.send_digest_now(db)
+    audit(db, "digest:send", {"chats": n}, user=user)
+    db.commit()
+    return {"sent_to": n, "test_mode": not telegram.live()}
+
+
+class DigestSettingsIn(BaseModel):
+    enabled: bool | None = None
+    time: str | None = None
+    tz: str | None = None
+
+
+@router.post("/digest/settings")
+def digest_settings(body: DigestSettingsIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        res = scheduler.set_settings(db, **body.model_dump())
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Неверное время или часовой пояс: {e}")
+    db.commit()
+    return res
+
+
+@router.post("/telegram/link-code")
+def tg_link_code(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    code = telegram.new_link_code(db, user)
+    db.commit()
+    return {"code": code, "expires_minutes": 15, "live": telegram.live()}
+
+
+@router.delete("/telegram/chats/{chat_id}")
+def tg_unlink(chat_id: str, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    telegram.unlink(db, chat_id)
+    db.commit()
+    return {"ok": True}
+
+
+class TgSimIn(BaseModel):
+    text: str
+
+
+@router.post("/telegram/test-chat")
+def tg_test_chat(body: TgSimIn, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    """Тестовый чат с ботом прямо в вебе (работает и без токена бота)."""
+    telegram.handle(db, telegram.TEST_CHAT, body.text, name="тестовый чат")
+    db.commit()
+    return telegram.outbox(db)[-30:]
+
+
+@router.get("/telegram/test-chat")
+def tg_test_chat_get(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return telegram.outbox(db)[-30:]
+
+
+@router.get("/research")
+def research_get(geo: str | None = None, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return {"sources": research.sources(db), "items": research.latest(db, geo or None)}
+
+
+class ResearchSourceIn(BaseModel):
+    url: str
+    geo: str = ""
+    name: str = ""
+
+
+@router.post("/research/sources")
+def research_add(body: ResearchSourceIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        res = research.add_source(db, url=body.url, geo=body.geo, name=body.name)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e))
+    db.commit()
+    return res
+
+
+@router.post("/research/sources/remove")
+def research_remove(body: ResearchSourceIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    research.remove_source(db, body.url)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/research/fetch")
+def research_fetch(db: Session = Depends(get_db), user: User = Depends(buyer)):
+    res = research.fetch_all(db)
+    db.commit()
+    return res

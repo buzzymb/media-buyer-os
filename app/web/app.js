@@ -34,9 +34,9 @@ const SECTIONS = [
   ["БИБЛИОТЕКИ", null],
   ["creatives", "Creative Library"], ["approaches", "Approach Library"], ["landings", "Landing Library"], ["knowledge", "Knowledge Base"],
   ["АНАЛИТИКА", null],
-  ["reco", "Рекомендации"], ["cranalytics", "Рейтинг креативов"], ["lanalytics", "Рейтинг лендингов"], ["funnel", "Воронка"], ["experiments", "Эксперименты"], ["reports", "Reports"], ["aio", "AIO (трекер)"],
+  ["reco", "Рекомендации"], ["cranalytics", "Рейтинг креативов"], ["lanalytics", "Рейтинг лендингов"], ["funnel", "Воронка"], ["experiments", "Эксперименты"], ["reports", "Сводка и Telegram"], ["aio", "AIO (трекер)"],
   ["КОМАНДА", null],
-  ["weeek", "WEEEK"], ["team", "Команда"], ["research", "Research", "этап 6"],
+  ["weeek", "WEEEK"], ["team", "Команда"], ["research", "Research"],
   ["СИСТЕМА", null],
   ["memory", "Agent Memory"], ["integrations", "Integrations"], ["settings", "Settings"],
 ];
@@ -615,7 +615,31 @@ VIEWS.reco = async (v) => {
   const load = async () => { const r = await api(`/recommendations?days=${$("#rd").value}`); $("#rl").innerHTML = `<div class="small muted">${esc(r.note)}</div>` + (r.items.map(recoCard).join("") || "<div class='muted'>Пока советовать нечего: загрузи статистику.</div>"); };
   $("#rd").onchange = () => guard(v, load); await load();
 };
-VIEWS.reports = async (v) => { const r = await api("/reports/daily"); v.innerHTML = `<h1>Reports</h1><div class="small muted">Ежедневный отчёт формируется только из фактических данных. Отправка в Telegram — этап 6.</div><pre>${esc(JSON.stringify(r, null, 1))}</pre>`; };
+const TZS = ["Europe/Moscow", "Europe/Kiev", "Europe/Minsk", "Asia/Almaty", "Asia/Tbilisi", "Asia/Yerevan", "Asia/Dubai", "Europe/Warsaw", "Europe/Berlin", "Europe/Lisbon", "America/Sao_Paulo", "UTC"];
+const tgHtml = (t) => esc(t).replace(/&lt;(\/?)(b|i)&gt;/g, "<$1$2>").replace(/\n/g, "<br>");
+VIEWS.reports = async (v) => {
+  const d = await api("/digest"); const st = d.settings;
+  v.innerHTML = `<h1>Утренняя сводка и Telegram</h1>
+  <div class="grid g2"><div><h2>Так выглядит сводка сейчас</h2><div class="card" style="line-height:1.5">${tgHtml(d.text)}</div>
+  <div class="row"><button id="dsend">Отправить сейчас</button><span id="dres" class="small muted"></span></div></div>
+  <div><h2>Когда присылать</h2><div class="card"><div class="row"><label><input type="checkbox" id="den" ${st.enabled ? "checked" : ""}> каждый день в</label><input type="time" id="dtime" value="${esc(st.time)}">
+  <select id="dtz">${[...new Set([st.tz, ...TZS])].map((z) => `<option ${z === st.tz ? "selected" : ""}>${esc(z)}</option>`).join("")}</select><button class="sec" id="dsave">Сохранить</button></div>
+  <div class="small muted">Сводка уходит во все привязанные чаты, пока программа запущена.</div></div>
+  <h2>Telegram ${d.telegram_live ? tag("бот подключён", "t-ok") : tag("тестовый режим", "t-test")}</h2>
+  <div class="card">${d.telegram_live ? "" : `<div class="small">Настоящего бота пока нет: нужен токен от @BotFather (вставим в конце вместе с остальными ключами). Пока можно попробовать бота в тестовом чате ниже.</div>`}
+  <div style="margin:6px 0"><b>Привязанные чаты:</b> ${d.chats.map((c) => `${esc(c.name)} <a href="javascript:void(0)" class="small" onclick="tgUnlink('${esc(c.chat_id)}')">отвязать</a>`).join(", ") || "<span class='muted'>нет</span>"}</div>
+  <button class="sec" id="tglink">Привязать свой Telegram</button><div id="tgcode"></div></div>
+  <h2>Тестовый чат с ботом</h2><div class="card"><div id="tglog" style="max-height:340px;overflow:auto"></div>
+  <div class="row"><input id="tgin" class="grow" placeholder="/сводка, /задачи, /советы, /ленды или просто «поставь таск на 3 креатива под Бразилию»"><button id="tgsend">Отправить</button></div></div></div></div>`;
+  const drawLog = (msgs) => { const el = $("#tglog"); el.innerHTML = msgs.map((m) => `<div style="margin:6px 0;${m.from === "user" ? "text-align:right" : ""}"><div style="display:inline-block;max-width:85%;text-align:left;padding:6px 10px;border-radius:8px;background:${m.from === "user" ? "var(--acc);color:#06110e" : "var(--panel2)"}">${tgHtml(m.text)}</div></div>`).join("") || "<span class='muted small'>Напиши что-нибудь боту, например /помощь</span>"; el.scrollTop = el.scrollHeight; };
+  drawLog(await api("/telegram/test-chat"));
+  const sendTg = async () => { const t = $("#tgin").value.trim(); if (!t) return; $("#tgin").value = ""; $("#tgsend").disabled = true; try { drawLog(await api("/telegram/test-chat", {body: {text: t}})); } catch (e) { alertBox(e.message); } $("#tgsend").disabled = false; };
+  $("#tgsend").onclick = sendTg; $("#tgin").onkeydown = (e) => { if (e.key === "Enter") sendTg(); };
+  $("#dsend").onclick = async () => { const r = await api("/digest/send", {method: "POST"}); $("#dres").textContent = r.test_mode ? "Отправлено в тестовый чат (ниже)" : `Отправлено в чатов: ${r.sent_to}`; drawLog(await api("/telegram/test-chat")); };
+  $("#dsave").onclick = async () => { try { await api("/digest/settings", {body: {enabled: $("#den").checked, time: $("#dtime").value, tz: $("#dtz").value}}); alertBox("Сохранено"); } catch (e) { alertBox(e.message); } };
+  $("#tglink").onclick = async () => { const r = await api("/telegram/link-code", {method: "POST"}); $("#tgcode").innerHTML = `<div class="banner">Открой своего бота в Telegram и отправь ему: <b class="mono">/start ${esc(r.code)}</b><br><span class="small">Код действует 15 минут.${r.live ? "" : " Бот заработает после того, как добавим его токен."}</span></div>`; };
+};
+async function tgUnlink(id) { await api(`/telegram/chats/${encodeURIComponent(id)}`, {method: "DELETE"}); route(); }
 
 // ---------------- WEEEK и задачи ----------------
 VIEWS.weeek = async (v, tab) => {
@@ -765,7 +789,17 @@ VIEWS.team = async (v) => {
     ${x.overdue_tasks?.length ? `<details open><summary>Просроченные</summary>${list(x.overdue_tasks, "t-bad")}</details>` : ""}
     ${x.active_tasks?.length ? `<details><summary>В работе</summary>${list(x.active_tasks, "")}</details>` : ""}</div>`).join("") || "<div class='muted'>Пока пусто: импортируй задачи в разделе WEEEK.</div>"}`;
 };
-VIEWS.research = async (v) => { v.innerHTML = `<h1>Research</h1><div class="placeholder">Research Agent запланирован на этап 6 (приоритетное GEO — Brazil). Агент не генерирует новости и события: в MVP доступны только сохранённые внешние источники в Knowledge Base (тип источника «external»).</div>`; };
+VIEWS.research = async (v) => {
+  const r = await api("/research");
+  v.innerHTML = `<h1>Research: новости по GEO</h1><div class="small muted">Добавь RSS-ленты новостных сайтов нужных стран. Раз в 12 часов программа сама собирает заголовки со ссылками в базу знаний. Ничего не придумывается: только реальные заголовки из лент с пометкой «не проверено». С ключом Claude добавится краткая выжимка «что это значит для рекламы в этом GEO».</div>
+  <div class="card"><b>Источники</b>${r.sources.map((s) => `<div class="small">${tag(s.geo || "—")} ${esc(s.name)} <span class="muted">${esc(s.url)}</span> <a href="javascript:void(0)" onclick="resRemove('${esc(s.url)}')">убрать</a></div>`).join("") || "<div class='muted small'>пока нет</div>"}
+  <form id="rsf" class="row"><input name="url" class="grow" placeholder="https://сайт/rss" required><input name="geo" placeholder="GEO" size="4"><input name="name" placeholder="название"><button>Добавить</button></form>
+  <div class="row"><button class="sec" id="rsfetch">Собрать сейчас</button><span id="rsres" class="small muted"></span></div></div>
+  <h2>Последние заголовки</h2><div class="card">${r.items.map((x) => `<div class="small" style="margin:3px 0">${tag(x.geo || "—")} <a href="${esc(safeUrl(x.link))}" target="_blank" rel="noopener">${esc(x.title)}</a> <span class="muted">${esc((x.added || "").slice(0, 10))}</span></div>`).join("") || "<span class='muted'>пусто</span>"}</div>`;
+  $("#rsf").onsubmit = async (e) => { e.preventDefault(); try { await api("/research/sources", {body: Object.fromEntries(new FormData(e.target))}); route(); } catch (err) { alertBox(err.message); } };
+  $("#rsfetch").onclick = async () => { $("#rsres").textContent = "собираю…"; const x = await api("/research/fetch", {method: "POST"}); $("#rsres").textContent = Object.values(x).map((y) => y.error ? "ошибка: " + y.error : `новых: ${y.new}`).join("; ") || "нет источников"; setTimeout(route, 1500); };
+};
+async function resRemove(url) { await api("/research/sources/remove", {body: {url}}); route(); }
 
 // ---------------- Знания и память ----------------
 VIEWS.knowledge = async (v) => {

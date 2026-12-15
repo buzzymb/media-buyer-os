@@ -28,8 +28,11 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     def _start_monitor():
-        from .services import monitor
+        from .services import monitor, scheduler, telegram
         monitor.start_scheduler(SessionLocal)
+        if settings.landing_monitor_hours > 0:  # в тестах фоновые задачи выключены той же настройкой
+            scheduler.start(SessionLocal)
+            telegram.start_polling(SessionLocal)
 
     app.mount("/static", StaticFiles(directory=WEB), name="static")
 
