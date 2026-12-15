@@ -30,7 +30,7 @@ async function guard(el, fn) { try { await fn(); } catch (e) { el.insertAdjacent
 
 const SECTIONS = [
   ["РАБОТА", null],
-  ["home", "Главная"], ["agent", "AI Agent"],
+  ["home", "Главная"], ["mytasks", "Мои задачи"], ["agent", "AI Agent"],
   ["БИБЛИОТЕКИ", null],
   ["creatives", "Creative Library"], ["approaches", "Approach Library"], ["landings", "Landing Library"], ["knowledge", "Knowledge Base"],
   ["АНАЛИТИКА", null],
@@ -399,15 +399,18 @@ VIEWS.reports = async (v) => { const r = await api("/reports/daily"); v.innerHTM
 
 // ---------------- WEEEK и задачи ----------------
 VIEWS.weeek = async (v, tab) => {
-  tab = tab || "tasks";
+  tab = (tab || "tasks").replace("-hidden", "");
   const st = await api("/weeek/status");
   v.innerHTML = `<h1>WEEEK ${st.mode === "test" ? tag("ТЕСТОВЫЙ РЕЖИМ", "t-test") : st.connected ? tag("подключено", "t-ok") : tag("ошибка", "t-bad")}</h1>
   <div class="small muted">${esc(st.note || st.error || st.workspace || "")}</div>
   <div class="tabs">${[["tasks", "Задачи"], ["new", "Поставить задачу"], ["drafts", "Черновики"], ["templates", "Шаблоны"], ["rules", "Правила назначения"], ["limits", "Ограничения API"]].map(([k, n]) => `<a href="#weeek/${k}" class="${k === tab ? "on" : ""}">${n}</a>`).join("")}</div><div id="wv"></div>`;
   const w = $("#wv");
   if (tab === "tasks") {
-    const t = await api("/weeek/tasks");
-    w.innerHTML = `<div class="row"><button id="wimp">Импортировать задачи из WEEEK</button></div><div id="wres"></div><div class="card"><table><tr><th>ID</th><th>Название</th><th>Исполнители</th><th>Дедлайн</th><th>Статус</th></tr>${t.map((x) => `<tr><td class="mono">${esc(x.id)} ${testTag(x.is_test)}</td><td>${esc(x.title)} ${x.by_agent ? tag("агент") : ""}</td><td>${esc(x.assignees.join(", "))}</td><td>${esc(x.due || "")}</td><td>${x.completed ? tag("готово", "t-ok") : tag("активна")}</td></tr>`).join("") || "<tr><td class='muted' colspan=5>нет — импортируйте</td></tr>"}</table></div>`;
+    const showHidden = location.hash.includes("hidden");
+    const t = await api(`/weeek/tasks?show_hidden=${showHidden}`);
+    w.innerHTML = `<div class="row"><button id="wimp">Импортировать задачи из WEEEK</button><a class="small" href="#weeek/tasks${showHidden ? "" : "-hidden"}">${showHidden ? "Не показывать скрытые" : "Показать скрытые"}</a></div><div id="wres"></div>
+    <div class="small muted">Учебные задачи WEEEK («Создайте проект» и т.п.) скрываются сами. Любую задачу можно скрыть кнопкой «скрыть»: в WEEEK она останется, просто не будет мешать здесь.</div>
+    <div class="card">${taskTable(t)}</div>`;
     $("#wimp").onclick = async (ev) => {
       const b = ev.target; b.disabled = true; b.textContent = "Импортирую… это может занять до пары минут";
       $("#wres").innerHTML = "";
@@ -444,6 +447,33 @@ VIEWS.weeek = async (v, tab) => {
     w.innerHTML = `<div class="card">${st.limitations.map((x) => `<div>• ${esc(x)}</div>`).join("")}</div>`;
   }
 };
+function taskTable(t, withWho = true) {
+  return `<table><tr><th>ID</th><th>Название</th>${withWho ? "<th>Исполнители</th>" : ""}<th>Дедлайн</th><th>Статус</th><th></th></tr>${t.map((x) => `<tr style="${x.hidden ? "opacity:.5" : ""}"><td class="mono">${esc(x.id)} ${testTag(x.is_test)}</td><td>${esc(x.title)} ${x.by_agent ? tag("агент") : ""}</td>${withWho ? `<td>${esc((x.assignee_names || x.assignees).join(", "))}</td>` : ""}<td>${esc(x.due ? String(x.due).slice(0, 10) : "")}</td><td>${x.completed ? tag("готово", "t-ok") : x.due && String(x.due).slice(0, 10) < today() ? tag("просрочена", "t-bad") : tag("активна")}</td><td><button class="sec" onclick="hideTask('${esc(x.id)}',${!x.hidden})">${x.hidden ? "вернуть" : "скрыть"}</button></td></tr>`).join("") || `<tr><td class='muted' colspan=6>задач нет</td></tr>`}</table>`;
+}
+const today = () => new Date().toISOString().slice(0, 10);
+async function hideTask(id, hidden) { await api(`/weeek/tasks/${encodeURIComponent(id)}/hide`, {body: {hidden}}); route(); }
+VIEWS.mytasks = async (v) => {
+  const me = await api("/weeek/me");
+  if (!me.user_id) {
+    const members = await api("/weeek/members");
+    const guess = members.find((m) => /buzz/i.test(m.name));
+    v.innerHTML = `<h1>Мои задачи</h1><div class="card"><p>Выбери себя из списка участников WEEEK, это нужно сделать один раз.</p>
+      <div class="row"><select id="mesel">${members.map((m) => `<option value="${esc(m.id)}" ${guess && guess.id === m.id ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select><button id="mesave">Это я</button></div></div>`;
+    $("#mesave").onclick = async () => { await api("/weeek/me", {body: {user_id: $("#mesel").value}}); route(); };
+    return;
+  }
+  const t = await api("/weeek/tasks?mine=true");
+  const d = today();
+  const act = t.filter((x) => !x.completed), done = t.filter((x) => x.completed);
+  const groups = [["Просрочено", act.filter((x) => x.due && String(x.due).slice(0, 10) < d)], ["На сегодня", act.filter((x) => x.due && String(x.due).slice(0, 10) === d)],
+    ["Дальше", act.filter((x) => x.due && String(x.due).slice(0, 10) > d)], ["Без срока", act.filter((x) => !x.due)]];
+  v.innerHTML = `<h1>Мои задачи <span class="small muted">${esc(me.name || "")}</span></h1>
+    <div class="row">${tag("в работе: " + act.length)} ${tag("просрочено: " + groups[0][1].length, groups[0][1].length ? "t-bad" : "t-ok")} ${tag("сделано: " + done.length)}
+    <a class="small" href="#weeek/tasks">обновить из WEEEK</a><a class="small" href="javascript:void(0)" onclick="resetMe()">это не я</a></div>
+    ${groups.filter(([, x]) => x.length).map(([n, x]) => `<h2>${n} (${x.length})</h2><div class="card">${taskTable(x, false)}</div>`).join("") || "<div class='muted'>Активных задач нет 🎉</div>"}
+    ${done.length ? `<details><summary>Сделано (${done.length})</summary><div class="card">${taskTable(done, false)}</div></details>` : ""}`;
+};
+async function resetMe() { await api("/weeek/me", {body: {user_id: null}}); route(); }
 async function tplSave(id, status) { await api(`/weeek/templates/${id}`, {method: "PATCH", body: {status, title_pattern: $("#tp" + id).value, body: $("#tbd" + id).value}}); route(); }
 async function delRule(id) { await api(`/weeek/rules/${id}`, {method: "DELETE"}); route(); }
 async function openDraft(id) { const d = await api(`/tasks/drafts/${id}`); showDraft({draft_id: d.id, payload: d.payload, status: d.status, weeek_url: d.weeek_url, weeek_task_id: d.weeek_task_id}); }
@@ -467,12 +497,11 @@ function showDraft(r, target) {
   };
 }
 VIEWS.team = async (v) => {
-  const [members, wl] = await Promise.all([api("/weeek/members").catch(() => []), api("/team/workload").catch(() => null)]);
-  const names = Object.fromEntries(members.map((m) => [m.id, m.name]));
+  const wl = await api("/team/workload").catch(() => null);
   const rows = Object.entries(wl?.by_assignee || {}).sort((a, b) => b[1].overdue - a[1].overdue || b[1].active - a[1].active);
   const list = (arr, cls) => arr.map((t) => `<div class="small">${tag(t.due ? String(t.due).slice(0, 10) : "без срока", cls)} ${esc(t.title)}</div>`).join("");
   v.innerHTML = `<h1>Команда</h1><div class="small muted">Кто сколько задач тянет по данным WEEEK. Чтобы обновить цифры, нажми «Импортировать задачи» в разделе WEEEK. Качество работы не оценивается по рекламной конверсии: на неё влияют факторы вне контроля исполнителя.</div>
-  ${rows.map(([id, x]) => `<div class="card" style="margin-bottom:8px"><b>${esc(names[id] || (id === "(не назначено)" ? "Без исполнителя" : id))}</b>
+  ${rows.map(([id, x]) => `<div class="card" style="margin-bottom:8px"><b>${esc(x.name || id)}</b>
     <span class="row" style="display:inline-flex;margin:0 0 0 10px">${tag("в работе: " + x.active)} ${x.overdue ? tag("просрочено: " + x.overdue, "t-bad") : tag("просрочек нет", "t-ok")} ${tag("сделано: " + x.completed)}</span>
     ${x.overdue_tasks?.length ? `<details open><summary>Просроченные</summary>${list(x.overdue_tasks, "t-bad")}</details>` : ""}
     ${x.active_tasks?.length ? `<details><summary>В работе</summary>${list(x.active_tasks, "")}</details>` : ""}</div>`).join("") || "<div class='muted'>Пока пусто: импортируй задачи в разделе WEEEK.</div>"}`;

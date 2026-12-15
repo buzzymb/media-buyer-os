@@ -23,3 +23,9 @@ def test_live_tasks_sends_laravel_booleans(monkeypatch):
     assert seen["all"] == 1 and "completed" not in seen
     LiveWeeek("t", "https://x").tasks(completed=False)
     assert seen["completed"] == 0
+
+
+def test_onboarding_detect():
+    from app.services.weeek import is_onboarding
+    assert is_onboarding("Создайте проект") and is_onboarding("Пригласите команду")
+    assert not is_onboarding("2 BR Pablo M")

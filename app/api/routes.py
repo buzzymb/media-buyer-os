@@ -104,7 +104,8 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(viewer)):
     return {
         "report": rep, "insights": [kb.kb_dict(e) for e in insights],
         "active_tasks": [{"id": t.weeek_id, "title": t.title, "due": t.due, "is_test": t.is_test}
-                         for t in db.query(WeeekTask).filter_by(completed=False).filter(WeeekTask.is_test.is_(False) if settings.weeek_live else sa_true()).order_by(WeeekTask.id.desc()).limit(10)],
+                         for t in db.query(WeeekTask).filter_by(completed=False).filter(WeeekTask.is_test.is_(False) if settings.weeek_live else sa_true())
+                         .filter(WeeekTask.weeek_id.notin_(weeek.hidden_ids(db) or {""})).order_by(WeeekTask.id.desc()).limit(10)],
         "recent_creatives": [cr.creative_dict(c) for c in ready],
         "experiments": [exps.experiment_dict(e) for e in db.query(Experiment).order_by(Experiment.created_at.desc()).limit(6)],
         "counts": {"creatives": db.query(func.count(Creative.id)).scalar(), "approaches": db.query(func.count(Approach.id)).scalar(),
@@ -705,7 +706,99 @@ def weeek_tree(db: Session = Depends(get_db), user: User = Depends(viewer)):
 @router.get("/weeek/members")
 def weeek_members(db: Session = Depends(get_db), user: User = Depends(viewer)):
     try:
-        return [{"id": str(m.get("id")), "name": weeek.member_name(m)} for m in weeek.client(db).members()]
+        names = weeek.refresh_members(db)
+        db.commit()
+        return [{"id": k, "name": v} for k, v in names.items()]
+    except weeek.WeeekError as e:
+        raise HTTPException(502, str(e))
+
+
+class ImportTasksIn(BaseModel):
+    project_id: str | None = None
+    board_id: str | None = None
+
+
+@router.post("/weeek/import")
+def weeek_import(body: ImportTasksIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        res = weeek.import_tasks(db, project_id=body.project_id, board_id=body.board_id)
+    except weeek.WeeekError as e:
+        raise HTTPException(502, str(e))
+    audit(db, "weeek:import", {**body.model_dump(), **res}, user=user)
+    return res
+
+
+def _task_out(t: WeeekTask, names: dict, hidden: set) -> dict:
+    return {"id": t.weeek_id, "title": t.title, "column_id": t.column_id, "assignees": t.assignees,
+            "assignee_names": [names.get(a, "неизвестный участник") for a in t.assignees or []], "due": t.due,
+            "completed": t.completed, "by_agent": t.created_by_agent, "is_test": t.is_test, "hidden": t.weeek_id in hidden}
+
+
+@router.get("/weeek/tasks")
+def weeek_tasks(q: str = "", mine: bool = False, show_hidden: bool = False,
+                db: Session = Depends(get_db), user: User = Depends(viewer)):
+    qs = db.query(WeeekTask)
+    if settings.weeek_live:
+        qs = qs.filter(WeeekTask.is_test.is_(False))
+    if q:
+        qs = qs.filter(WeeekTask.title.ilike(f"%{q}%"))
+    names, hidden = weeek.member_names(db), weeek.hidden_ids(db)
+    me = weeek.my_user_id(db)
+    out = []
+    for t in qs.order_by(WeeekTask.id.desc()).limit(2000):
+        if t.weeek_id in hidden and not show_hidden:
+            continue
+        if mine and (not me or me not in (t.assignees or [])):
+            continue
+        out.append(_task_out(t, names, hidden))
+    return out[:500]
+
+
+class HideIn(BaseModel):
+    hidden: bool = True
+
+
+@router.post("/weeek/tasks/{task_id}/hide")
+def weeek_hide(task_id: str, body: HideIn, db: Session = Depends(get_db), user: User = Depends(buyer)):
+    weeek.set_hidden(db, task_id, body.hidden)
+    audit(db, "weeek_hide_task", {"task_id": task_id, "hidden": body.hidden}, user=user)
+    db.commit()
+    return {"ok": True}
+
+
+class MeIn(BaseModel):
+    user_id: str | None = None
+
+
+@router.get("/weeek/me")
+def weeek_me_get(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    me = weeek.my_user_id(db)
+    return {"user_id": me, "name": weeek.member_names(db).get(me) if me else None}
+
+
+@router.post("/weeek/me")
+def weeek_me_set(body: MeIn, db: Session = Depends(get_db), user: User = Depends(viewer)):
+    weeek.set_my_user_id(db, body.user_id)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/weeek/tree")
+def weeek_tree(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    try:
+        api = weeek.client(db)
+        return {"test_mode": api.is_test, "projects": weeek.board_tree(db),
+                "members": [{"id": str(m.get("id")), "name": weeek.member_name(m)} for m in api.members()]}
+    except weeek.WeeekError as e:
+        raise HTTPException(502, str(e))
+
+
+@router.get("/weeek/members")
+def weeek_members(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    try:
+        names = weeek.refresh_members(db)
+        db.commit()
+        return [{"id": k, "name": v} for k, v in names.items()]
     except weeek.WeeekError as e:
         raise HTTPException(502, str(e))
 

@@ -279,6 +279,62 @@ def status(db: Session) -> dict:
         return {"mode": "live", "connected": False, "error": str(e), "limitations": LIMITATIONS}
 
 
+# Учебные задачи, которые WEEEK сам создаёт в новом пространстве. Скрываются автоматически (не удаляются).
+ONBOARDING_PHRASES = ["выполните подзадачи, чтобы быстро освоиться в weeek", "телеграм-бот поддержки", "пригласите команду",
+                      "загляните в базу знаний и crm", "откройте раздел все задачи", "назначьте задаче дату",
+                      "поставьте задачу в доске", "создайте доску в проекте", "создайте проект"]
+
+
+def is_onboarding(title: str) -> bool:
+    t = (title or "").lower().strip()
+    return any(p in t for p in ONBOARDING_PHRASES)
+
+
+def _get(db: Session, key: str, default):
+    row = db.get(AppSetting, key)
+    return row.value if row is not None and row.value is not None else default
+
+
+def _set(db: Session, key: str, value) -> None:
+    db.merge(AppSetting(key=key, value=value))
+    db.flush()
+
+
+def hidden_ids(db: Session) -> set[str]:
+    return set(_get(db, "weeek_hidden_tasks", []))
+
+
+def set_hidden(db: Session, task_id: str, hidden: bool) -> None:
+    ids = hidden_ids(db)
+    (ids.add if hidden else ids.discard)(str(task_id))
+    _set(db, "weeek_hidden_tasks", sorted(ids))
+
+
+def my_user_id(db: Session) -> str | None:
+    return _get(db, "weeek_me", None)
+
+
+def set_my_user_id(db: Session, user_id: str | None) -> None:
+    _set(db, "weeek_me", user_id)
+
+
+def refresh_members(db: Session) -> dict[str, str]:
+    names = {str(m.get("id")): member_name(m) for m in client(db).members()}
+    _set(db, "weeek_members", names)
+    return names
+
+
+def member_names(db: Session) -> dict[str, str]:
+    """Имена участников: из сохранённой копии, а если её нет — запрашиваем у WEEEK."""
+    names = _get(db, "weeek_members", {})
+    if not names:
+        try:
+            names = refresh_members(db)
+        except WeeekError:
+            names = {}
+    return names
+
+
 def member_name(m: dict) -> str:
     return " ".join(x for x in [m.get("firstName"), m.get("lastName")] if x) or m.get("name") or m.get("email") or str(m.get("id"))
 
@@ -315,7 +371,13 @@ def import_tasks(db: Session, *, project_id: str | None = None, board_id: str | 
         row.project_id, row.board_id, row.column_id = n["project_id"], n["board_id"], n["column_id"]
         row.assignees, row.tags, row.priority, row.due, row.completed = n["assignees"], n["tags"], n["priority"], n["due"], n["completed"]
         row.raw = t
+        if is_onboarding(n["title"]):
+            set_hidden(db, n["id"], True)
     db.flush()
+    try:
+        refresh_members(db)
+    except WeeekError as e:
+        log.warning("Не удалось обновить список участников WEEEK: %s", e)
     return {"imported": created, "updated": updated, "total": len(raw), "test_mode": api.is_test}
 
 
