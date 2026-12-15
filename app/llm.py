@@ -32,6 +32,16 @@ class LLMUnavailable(RuntimeError):
     pass
 
 
+def daily_budget(db) -> float:
+    """Суточный лимит: из Настроек (если задан там), иначе LLM_DAILY_BUDGET_USD из .env."""
+    from .models import AppSetting
+    row = db.get(AppSetting, "llm_daily_budget")
+    try:
+        return float(row.value) if row and row.value is not None else settings.llm_daily_budget_usd
+    except (TypeError, ValueError):
+        return settings.llm_daily_budget_usd
+
+
 class BudgetExceeded(RuntimeError):
     pass
 
@@ -54,8 +64,9 @@ def spent_today(db: Session) -> float:
 
 
 def check_budget(db: Session) -> None:
-    if spent_today(db) >= settings.llm_daily_budget_usd:
-        raise BudgetExceeded(f"Достигнут суточный лимит расходов на AI ({settings.llm_daily_budget_usd}$). Измените LLM_DAILY_BUDGET_USD.")
+    limit = daily_budget(db)
+    if spent_today(db) >= limit:
+        raise BudgetExceeded(f"Достигнут суточный лимит расходов на AI ({limit}$). Его можно поднять в Настройках.")
 
 
 def record_usage(db: Session, model: str, purpose: str, usage: Any, cached_locally: bool = False) -> float:
@@ -148,5 +159,5 @@ def usage_summary(db: Session, days: int = 30) -> dict:
             .filter(LLMUsage.ts >= since).group_by(LLMUsage.model, LLMUsage.purpose).all())
     items = [dict(model=r[0], purpose=r[1], calls=r[2], input_tokens=r[3] or 0, output_tokens=r[4] or 0,
                   cost_usd=round(r[5] or 0, 4), local_cache_hits=int(r[6] or 0)) for r in rows]
-    return {"days": days, "spent_24h_usd": round(spent_today(db), 4), "daily_budget_usd": settings.llm_daily_budget_usd,
+    return {"days": days, "spent_24h_usd": round(spent_today(db), 4), "daily_budget_usd": daily_budget(db),
             "items": items, "llm_enabled": settings.llm_enabled}

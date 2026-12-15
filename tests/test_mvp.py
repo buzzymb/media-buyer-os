@@ -197,7 +197,7 @@ def test_landing(client):
 def test_memory_and_kb(client):
     r = client.post("/api/agent/chat", json={"message": "Запомни, что задачи на видео нужно оформлять по шаблону: хук, тело, CTA"})
     j = r.json()
-    assert j["engine"] == "router" and "Подтвердите" in j["reply"]
+    assert j["engine"] == "router" and "Подтверди" in j["reply"]
     mem = client.get("/api/memory").json()["items"]
     pend = next(i for i in mem if i["status"] == "pending")
     assert pend["category"] in {"task_style", "templates"}

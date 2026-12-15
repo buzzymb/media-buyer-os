@@ -30,15 +30,15 @@ async function guard(el, fn) { try { await fn(); } catch (e) { el.insertAdjacent
 
 const SECTIONS = [
   ["РАБОТА", null],
-  ["home", "Главная"], ["mytasks", "Мои задачи"], ["agent", "AI Agent"],
+  ["home", "Главная"], ["mytasks", "Мои задачи"], ["agent", "AI-агент"],
   ["БИБЛИОТЕКИ", null],
-  ["creatives", "Creative Library"], ["approaches", "Approach Library"], ["landings", "Landing Library"], ["knowledge", "Knowledge Base"],
+  ["creatives", "Креативы"], ["approaches", "Подходы"], ["landings", "Лендинги"], ["knowledge", "База знаний"],
   ["АНАЛИТИКА", null],
   ["reco", "Рекомендации"], ["cranalytics", "Рейтинг креативов"], ["lanalytics", "Рейтинг лендингов"], ["funnel", "Воронка"], ["experiments", "Эксперименты"], ["reports", "Сводка и Telegram"], ["aio", "AIO (трекер)"],
   ["КОМАНДА", null],
-  ["weeek", "WEEEK"], ["team", "Команда"], ["research", "Research"],
+  ["weeek", "WEEEK"], ["team", "Команда"], ["research", "Новости (Research)"],
   ["СИСТЕМА", null],
-  ["memory", "Agent Memory"], ["integrations", "Integrations"], ["settings", "Settings"],
+  ["memory", "Память агента"], ["integrations", "Подключения"], ["settings", "Настройки"],
 ];
 
 function renderNav() {
@@ -98,7 +98,8 @@ VIEWS.home = async (v) => {
 
 // ---------------- Агент ----------------
 VIEWS.agent = async (v) => {
-  v.innerHTML = `<h1>AI Agent</h1><div class="grid" style="grid-template-columns:1fr 320px"><div class="card" id="chatBox"></div>
+  v.innerHTML = `<h1>AI-агент</h1><div class="row small">${["Мои задачи", "Сводка", "Что сделать сегодня?", "Рейтинг креативов", "Рейтинг лендов", "Воронка за 7 дней", "Кто чем занят", "Помощь"].map((q) => `<button class="sec" onclick="quickAsk('${q}')">${q}</button>`).join("")}</div>
+  <div class="grid" style="grid-template-columns:1fr 320px"><div class="card" id="chatBox"></div>
   <div><div class="card"><h2>Ожидают подтверждения</h2><div id="pending"></div></div>
   <div class="card" style="margin-top:10px"><h2>Диалоги</h2><div id="convs"></div><button class="sec" onclick="CONV_ID=null;route()">Новый диалог</button></div></div></div>`;
   chatWidget($("#chatBox"), false);
@@ -106,10 +107,11 @@ VIEWS.agent = async (v) => {
   const convs = await api("/agent/conversations");
   $("#convs").innerHTML = convs.slice(0, 20).map((c) => `<div><a href="#" onclick="CONV_ID=${c.id};route();return false">#${c.id} ${esc(c.title)}</a></div>`).join("");
 };
+function quickAsk(q) { const ta = $("#chatBox textarea"); if (!ta) return; ta.value = q; $("#chatBox button").click(); }
 async function loadPending() {
   const p = (await api("/agent/pending")).filter((x) => x.status === "pending");
   const el = $("#pending"); if (!el) return;
-  el.innerHTML = p.map((x) => `<div class="card" style="margin-bottom:6px"><div>${esc(x.summary)}</div><pre>${esc(JSON.stringify(x.params, null, 1))}</pre>
+  el.innerHTML = p.map((x) => `<div class="card" style="margin-bottom:6px"><div><b>#${x.id}</b> ${esc(x.summary)}</div><details><summary class="small muted">подробности</summary><pre>${esc(JSON.stringify(x.params, null, 1))}</pre></details>
     <button onclick="decide(${x.id},true)">Подтвердить</button> <button class="sec" onclick="decide(${x.id},false)">Отклонить</button></div>`).join("") || "<span class='muted'>нет</span>";
 }
 async function decide(id, approve) {
@@ -146,7 +148,7 @@ function addMsg(log, role, text, calls) {
 // ---------------- Креативы ----------------
 VIEWS.creatives = async (v, code) => {
   if (code) return creativeCard(v, code);
-  v.innerHTML = `<h1>Creative Library</h1>
+  v.innerHTML = `<h1>Креативы</h1>
   <div class="row"><input class="grow" id="q" placeholder="Поиск обычным языком: «видео до двух минут на португальском», «похожие на BR_041»">
   <input id="fgeo" placeholder="GEO" size="4"><select id="fkind"><option value="">тип</option>${["video", "image", "script", "text", "reference", "source", "ad"].map((k) => `<option>${k}</option>`).join("")}</select>
   <button id="go">Искать</button><button id="bulk">+ Загрузить пачкой</button><button class="sec" id="up">+ Один креатив</button><button class="sec" id="imp">Импорт папки</button><button class="sec" id="cmp">Сравнить отмеченные</button></div>
@@ -276,7 +278,7 @@ function descRows(desc) {
 async function creativeCard(v, code) {
   const c = await api("/creatives/" + encodeURIComponent(code));
   const a = c.analysis || {}, d = a.description, tr = c.transcript || {}, st = c.statistics || {};
-  v.innerHTML = `<h1><a href="#creatives">Creative Library</a> / ${esc(c.code)} ${testTag(c.is_test)}</h1>
+  v.innerHTML = `<h1><a href="#creatives">Креативы</a> / ${esc(c.code)} ${testTag(c.is_test)}</h1>
   <div class="grid g2"><div class="card"><h2>Карточка</h2><table>
     ${[["Название", c.title], ["Тип", c.kind], ["GEO / язык", `${c.geo || "—"} / ${c.language || "—"}`], ["Формат", c.format], ["Подход", c.approach], ["Оффер", c.offer], ["Исполнитель", c.performer], ["Версия", c.version], ["Источник", c.source], ["Создан", c.created_at], ["Первый запуск", c.first_launch_at], ["Длительность", c.duration_sec], ["Права", c.rights_status + (c.rights_notes ? " · " + c.rights_notes : "")]].map(([k, x]) => `<tr><th style="width:140px">${k}</th><td>${fmt(x)}</td></tr>`).join("")}
     </table>${c.has_file ? `<p><a href="/api/creatives/${esc(c.code)}/file" onclick="return dl(this)">Открыть файл</a></p>` : ""}
@@ -350,7 +352,7 @@ VIEWS.approaches = async (v, id) => {
     return;
   }
   const r = await api("/approaches");
-  v.innerHTML = `<h1>Approach Library</h1><div class="row"><input id="aq" class="grow" placeholder="Поиск по смыслу"><button id="ago">Искать</button><button class="sec" id="anew">+ Подход</button><button class="sec" id="amerge">Объединить</button><button class="sec" id="acat">+ Категория</button></div>
+  v.innerHTML = `<h1>Подходы</h1><div class="row"><input id="aq" class="grow" placeholder="Поиск по смыслу"><button id="ago">Искать</button><button class="sec" id="anew">+ Подход</button><button class="sec" id="amerge">Объединить</button><button class="sec" id="acat">+ Категория</button></div>
   <div class="card"><table><thead><tr><th>ID</th><th>Название</th><th>Описание</th><th>GEO</th><th>Форматы</th><th>Креативов</th></tr></thead><tbody id="arows">
   ${r.results.map((a) => `<tr class="click" onclick="location.hash='approaches/${a.id}'"><td class="mono">${a.id}</td><td>${esc(a.name)}</td><td class="small">${esc((a.description || "").slice(0, 160))}</td><td>${esc((a.geos || []).join(","))}</td><td>${esc((a.formats || []).join(","))}</td><td class="num">${a.creatives ?? ""}</td></tr>`).join("")}</tbody></table></div>
   <h2>Категории</h2><div class="card">${catTree(r.categories)}</div>`;
@@ -386,7 +388,7 @@ VIEWS.landings = async (v, code) => {
   const bad = mon.items.filter((x) => x.last && x.last.alerts.length);
   const state = (l) => { const c = lastBy[l.code]; if (!l.url) return "<span class='muted small'>без адреса</span>"; if (!c) return "<span class='muted small'>ещё не проверялся</span>";
     return `${!c.ok ? tag("не работает", "t-bad") : c.alerts.length ? tag("есть проблемы: " + c.alerts.length, "t-warn") : tag("всё ок", "t-ok")} <span class="muted small">${esc(c.checked_at.slice(0, 16).replace("T", " "))}</span>`; };
-  v.innerHTML = `<h1>Landing Library</h1><div class="row"><button id="lnew">+ Лендинг</button><button class="sec" id="lnewtask">Задача на новый ленд</button><button class="sec" id="lrun">Проверить все сейчас</button><button class="sec" id="lcmp">Сравнить два ленда / версии</button>
+  v.innerHTML = `<h1>Лендинги</h1><div class="row"><button id="lnew">+ Лендинг</button><button class="sec" id="lnewtask">Задача на новый ленд</button><button class="sec" id="lrun">Проверить все сейчас</button><button class="sec" id="lcmp">Сравнить два ленда / версии</button>
   <span class="small muted">${mon.interval_hours > 0 ? `Автопроверка лендов с адресом: раз в ${mon.interval_hours} ч (пока программа запущена)` : "Автопроверка выключена"}</span></div><div id="lrunres"></div>
   ${bad.length ? `<div class="card" style="border-color:var(--warn);margin-bottom:10px"><h2>⚠️ Требуют внимания (${bad.length})</h2>${bad.map((x) => `<div class="tlink" onclick="location.hash='landings/${esc(x.code)}'"><b>${esc(x.code)}</b> ${esc(x.name)}: ${x.last.alerts.map(esc).join("; ")}</div>`).join("")}</div>` : ""}
   <div class="card"><table><thead><tr><th>Код</th><th>Название</th><th>URL</th><th>GEO</th><th>Тип</th><th>Версий</th><th>Состояние</th></tr></thead><tbody>
@@ -415,7 +417,7 @@ async function landingCard(v, code) {
   const l = await api("/landings/" + code);
   const last = l.history[l.history.length - 1] || {};
   const an = last.analysis || {}, s = last.structure || {}, t = last.tech || {};
-  v.innerHTML = `<h1><a href="#landings">Landing Library</a> / ${esc(l.code)} ${testTag(l.is_test)}</h1>
+  v.innerHTML = `<h1><a href="#landings">Лендинги</a> / ${esc(l.code)} ${testTag(l.is_test)}</h1>
   <div class="row">${l.url ? `<button onclick="lAnalyze('${esc(code)}',true)">Обновить по URL и проанализировать</button>` : ""}<button class="sec" onclick="lAnalyze('${esc(code)}',false)">Переанализировать</button>
   ${l.url ? `<button class="sec" onclick="lCheck('${esc(code)}')">Проверить сейчас (жив ли, скорость, битые ссылки)</button>` : ""}<button class="sec" onclick="lTask('${esc(code)}')">Поставить задачу на доработку</button>${l.history.length >= 2 ? `<button class="sec" onclick="compareLandingsUI('${esc(code)}@${l.history[l.history.length - 2].version}','${esc(code)}@${l.history[l.history.length - 1].version}')">Что поменялось с прошлой версии</button>` : ""}<button class="sec" onclick="compareLandingsUI('${esc(code)}@${last.version ?? 1}')">Сравнить с другим</button></div><div id="lchk"></div>
   <div class="grid g2"><div class="card"><h2>Версия ${last.version ?? "—"} ${tag(an.method || "—")}</h2><table>
@@ -803,7 +805,7 @@ async function resRemove(url) { await api("/research/sources/remove", {body: {ur
 
 // ---------------- Знания и память ----------------
 VIEWS.knowledge = async (v) => {
-  v.innerHTML = `<h1>Knowledge Base</h1><div class="row"><input id="kq" class="grow" placeholder="Поиск (RAG)"><select id="kk"><option value="">все типы</option>${["fact", "hypothesis", "preference", "instruction", "rule", "decision", "mistake", "platform_rule", "naming", "requirement", "result"].map((k) => `<option>${k}</option>`).join("")}</select><button id="kgo">Искать</button><button class="sec" id="knew">+ Запись</button></div><div id="kl"></div>`;
+  v.innerHTML = `<h1>База знаний</h1><div class="row"><input id="kq" class="grow" placeholder="Поиск (RAG)"><select id="kk"><option value="">все типы</option>${["fact", "hypothesis", "preference", "instruction", "rule", "decision", "mistake", "platform_rule", "naming", "requirement", "result"].map((k) => `<option>${k}</option>`).join("")}</select><button id="kgo">Искать</button><button class="sec" id="knew">+ Запись</button></div><div id="kl"></div>`;
   const load = async () => {
     const r = await api(`/knowledge?q=${encodeURIComponent($("#kq").value)}&kind=${$("#kk").value}`);
     $("#kl").innerHTML = r.results.map((e) => `<div class="card" style="margin-bottom:6px"><b>${esc(e.title)}</b> ${tag(e.kind)} ${tag(e.epistemic_status, e.verified ? "t-ok" : "t-warn")} <span class="small muted">источник: ${esc(e.source_type)} ${esc(e.source_ref)} · ${esc(e.created_by)}</span>
@@ -822,7 +824,7 @@ async function kbVerify(id, verified) { await api(`/knowledge/${id}`, {method: "
 async function kbDel(id) { if (confirm("Удалить запись?")) { await api(`/knowledge/${id}`, {method: "DELETE"}); route(); } }
 VIEWS.memory = async (v) => {
   const r = await api("/memory");
-  v.innerHTML = `<h1>Agent Memory</h1><div class="small muted">Подтверждённые инструкции агент использует в работе. Секретные токены и персональные данные клиентов не сохраняются.</div>
+  v.innerHTML = `<h1>Память агента</h1><div class="small muted">Подтверждённые инструкции агент использует в работе. Секретные токены и персональные данные клиентов не сохраняются.</div>
   <div class="row"><select id="mc">${Object.entries(r.categories).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select><input id="mt" class="grow" placeholder="Например: задачи на видео оформлять по шаблону хук / тело / CTA"><button id="madd">Сохранить</button></div>
   ${Object.entries(r.categories).map(([k, n]) => { const items = r.items.filter((i) => i.category === k); return items.length ? `<h2>${esc(n)}</h2>${items.map((i) => `<div class="card" style="margin-bottom:4px">${i.status === "pending" ? tag("ожидает подтверждения", "t-warn") : tag("подтверждено", "t-ok")} ${esc(i.content)}
     <span class="row" style="display:inline-flex;margin:0 0 0 8px">${i.status === "pending" ? `<button onclick="memDecide(${i.id},true)">Подтвердить</button><button class="sec" onclick="memDecide(${i.id},false)">Отклонить</button>` : `<button class="sec" onclick="memDel(${i.id})">Удалить</button>`}</span></div>`).join("")}` : ""; }).join("")}`;
@@ -872,7 +874,7 @@ VIEWS.aio = async (v) => {
 VIEWS.integrations = async (v) => {
   const s = await api("/status"); const i = s.integrations;
   const row = (n, ok, d) => `<tr><td>${n}</td><td>${ok ? tag("подключено", "t-ok") : tag("не подключено", "t-warn")}</td><td class="small">${esc(d)}</td></tr>`;
-  v.innerHTML = `<h1>Integrations</h1><div class="small muted">Ключи и токены задаются только в .env на сервере (см. .env.example и docs/INTEGRATIONS.md). Не отправляйте их в чат.</div><div class="card"><table><tr><th>Сервис</th><th>Статус</th><th>Детали</th></tr>
+  v.innerHTML = `<h1>Подключения</h1><div class="small muted">Ключи и токены задаются только в .env на сервере (см. .env.example и docs/INTEGRATIONS.md). Не отправляйте их в чат.</div><div class="card"><table><tr><th>Сервис</th><th>Статус</th><th>Детали</th></tr>
   ${row("Claude (Anthropic)", i.llm.connected, `сложные задачи: ${i.llm.models.complex}; простые: ${i.llm.models.cheap}`)}
   ${row("Embeddings", true, i.embeddings.provider)}
   ${row("Speech-to-Text", i.stt.provider !== "none", i.stt.provider)}
@@ -883,23 +885,40 @@ VIEWS.integrations = async (v) => {
   ${row("Telegram Bot API", i.telegram.connected, i.telegram.note)}
   ${row("База данных", true, i.database.url)}</table></div>`;
 };
+const MODE_RU = {analyst: ["🔍 Аналитик", "Только смотрит и советует: отчёты, рейтинги, сравнения. Ничего не создаёт."],
+  assistant: ["📝 Помощник", "Готовит ТЗ и черновики задач, ты сам решаешь, создавать ли их. Рекомендуемый режим."],
+  operator: ["⚙️ Оператор", "Может создавать задачи в WEEEK и менять статусы, но каждый раз спрашивает подтверждение (кроме правил автосоздания)."],
+  automation: ["🤖 Автоматизация", "Сам выполняет разрешённые повторяющиеся сценарии по расписанию. Включай, когда всё проверено."]};
+const AUDIT_RU = (a) => ({"agent:message": "сообщение агенту", "agent:mode": "смена режима агента", "creative:upload": "загрузка креатива", "landing:create": "новый лендинг",
+  "landing:monitor_run": "проверка всех лендов", "digest:send": "отправка сводки", "experiment:complete": "эксперимент завершён", "experiment:update": "эксперимент изменён",
+  "weeek_hide_task": "скрытие задачи", "aio_sync": "синхронизация AIO", "ai:budget": "лимит на AI"}[a] || a.replace(/^tool:/, "инструмент: ").replace(/^confirm:/, "подтверждено: ").replace(/^reject:/, "отклонено: "));
 VIEWS.settings = async (v) => {
   const [mode, usage, tools] = await Promise.all([api("/agent/mode"), api("/ai-usage"), api("/agent/tools")]);
-  v.innerHTML = `<h1>Settings</h1><div class="grid g2"><div class="card"><h2>Режим самостоятельности агента</h2>
-  <select id="am">${mode.modes.map((m) => `<option ${m === mode.mode ? "selected" : ""}>${m}</option>`).join("")}</select> <button id="amsave">Сохранить</button>
-  <div class="small muted">analyst — анализ и отчёты; assistant — подготовка ТЗ и черновиков; operator — создание согласованных задач и статусов (с подтверждением, кроме правил автосоздания); automation — разрешённые периодические сценарии. Расходы, публикация рекламы, удаление данных и изменение лендингов агент не выполняет.</div></div>
-  <div class="card"><h2>Стоимость AI</h2><div>За 24 ч: <b>$${fmt(usage.spent_24h_usd, 4)}</b> из лимита $${fmt(usage.daily_budget_usd)}</div><table><tr><th>Модель</th><th>Задача</th><th>Вызовов</th><th>Кэш</th><th>Токены in/out</th><th>$</th></tr>${usage.items.map((x) => `<tr><td class="mono small">${esc(x.model)}</td><td>${esc(x.purpose)}</td><td class="num">${x.calls}</td><td class="num">${x.local_cache_hits}</td><td class="num">${fmt(x.input_tokens)}/${fmt(x.output_tokens)}</td><td class="num">${fmt(x.cost_usd, 4)}</td></tr>`).join("")}</table></div></div>
-  <h2>Пользователи</h2><div class="card" id="users"></div>
-  <h2>Инструменты агента</h2><div class="card"><table><tr><th>Инструмент</th><th>Класс</th><th>Роль</th><th>Описание</th></tr>${tools.map((t) => `<tr><td class="mono">${esc(t.name)}</td><td>${tag(t.class)}</td><td>${esc(t.min_role)}</td><td class="small">${esc(t.description)}</td></tr>`).join("")}</table></div>
-  <h2>Журнал действий</h2><div class="card" id="audit"></div>`;
-  $("#amsave").onclick = async () => { try { await api("/agent/mode", {body: {mode: $("#am").value}}); alertBox("Сохранено"); } catch (e) { alertBox(e.message); } };
+  v.innerHTML = `<h1>Настройки</h1>
+  <h2>Насколько самостоятелен агент</h2><div class="grid g4">${mode.modes.map((m) => `<label class="card" style="cursor:pointer;${m === mode.mode ? "border-color:var(--acc)" : ""}"><input type="radio" name="am" value="${m}" ${m === mode.mode ? "checked" : ""}> <b>${esc((MODE_RU[m] || [m])[0])}</b><div class="small muted" style="margin-top:4px">${esc((MODE_RU[m] || ["", ""])[1])}</div></label>`).join("")}</div>
+  <div class="small muted">В любом режиме агент НЕ меняет бюджеты, не публикует рекламу, не удаляет данные и не трогает опубликованные ленды.</div>
+  <div class="grid g2" style="margin-top:10px"><div class="card"><h2>Расходы на ИИ</h2>
+  ${usage.llm_enabled ? "" : `<div class="banner small">Ключ Claude ещё не подключён, поэтому расходов нет. Агент работает по командам, бесплатно.</div>`}
+  <div>За последние 24 часа: <b>$${fmt(usage.spent_24h_usd, 4)}</b> из лимита <input id="bud" type="number" min="0" step="1" value="${usage.daily_budget_usd}" style="width:80px"> $ в сутки <button class="sec" id="budsave">Сохранить лимит</button></div>
+  <div class="small muted">Когда лимит исчерпан, агент до следующего дня переходит на бесплатный режим команд.</div>
+  ${usage.items.length ? `<table><tr><th>Модель</th><th>Задача</th><th>Вызовов</th><th>Из кэша</th><th>Токены</th><th>$</th></tr>${usage.items.map((x) => `<tr><td class="mono small">${esc(x.model)}</td><td>${esc(x.purpose)}</td><td class="num">${x.calls}</td><td class="num">${x.local_cache_hits}</td><td class="num">${fmt(x.input_tokens)}/${fmt(x.output_tokens)}</td><td class="num">${fmt(x.cost_usd, 4)}</td></tr>`).join("")}</table>` : ""}</div>
+  <div class="card"><h2>Пользователи</h2><div id="users"></div></div></div>
+  <h2>Журнал действий <span class="small muted">что делали люди и агент</span></h2><div class="row"><select id="aud_actor"><option value="">все</option><option value="user">люди</option><option value="agent">агент</option></select></div><div class="card" id="audit"></div>
+  <details><summary class="small">Инструменты агента (${tools.length})</summary><div class="card"><table><tr><th>Инструмент</th><th>Что делает</th><th>Класс</th><th>Роль</th></tr>${tools.map((t) => `<tr><td class="mono small">${esc(t.name)}</td><td class="small">${esc(t.description)}</td><td>${tag({read: "смотрит", prepare: "готовит", operate: "делает", sensitive: "особое"}[t.class] || t.class)}</td><td>${esc(t.min_role)}</td></tr>`).join("")}</table></div></details>`;
+  v.querySelectorAll("input[name=am]").forEach((r) => r.onchange = async () => { try { await api("/agent/mode", {body: {mode: r.value}}); route(); } catch (e) { alertBox(e.message); } });
+  $("#budsave").onclick = async () => { try { await api("/ai-usage/budget", {body: {daily_budget_usd: +$("#bud").value}}); alertBox("Лимит сохранён"); } catch (e) { alertBox(e.message); } };
+  const loadAudit = async () => {
+    const a = await api(`/audit?limit=150&actor=${$("#aud_actor").value}`);
+    $("#audit").innerHTML = `<table><tr><th>Когда</th><th>Кто</th><th>Что</th><th>Итог</th><th>Детали</th></tr>${a.map((x) => `<tr><td class="small muted">${esc(x.ts.slice(0, 16).replace("T", " "))}</td><td>${x.actor === "agent" ? "🤖 агент" : x.actor === "scheduler" ? "⏰ расписание" : "👤 #" + esc(x.user_id ?? "")}</td><td>${esc(AUDIT_RU(x.action))}</td><td>${x.status === "ok" ? "" : tag(x.status === "denied" ? "запрещено" : x.status, "t-warn")}</td><td class="small muted">${esc(x.detail || JSON.stringify(x.params).slice(0, 140))}</td></tr>`).join("")}</table>`;
+  };
+  $("#aud_actor").onchange = loadAudit;
   try {
     const users = await api("/users");
-    $("#users").innerHTML = `<table><tr><th>Имя</th><th>Роль</th><th>WEEEK ID</th></tr>${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${esc(u.weeek_user_id || "")}</td></tr>`).join("")}</table>
-    <form id="uf2" class="row"><input name="name" placeholder="Имя" required><select name="role"><option>viewer</option><option>creative</option><option>buyer</option><option>admin</option></select><input name="weeek_user_id" placeholder="WEEEK ID"><button>Создать и выдать токен</button></form>`;
-    $("#uf2").onsubmit = async (e) => { e.preventDefault(); const r = await api("/users", {body: Object.fromEntries(new FormData(e.target))}); alertBox(`Токен (показывается один раз):\n${r.token}`); };
-    const a = await api("/audit?limit=100");
-    $("#audit").innerHTML = `<table><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Статус</th><th>Детали</th></tr>${a.map((x) => `<tr><td class="small mono">${esc(x.ts.slice(0, 19))}</td><td>${esc(x.actor)}#${esc(x.user_id ?? "")}</td><td class="mono">${esc(x.action)}</td><td>${tag(x.status, x.status === "ok" ? "" : "t-warn")}</td><td class="small">${esc(x.detail || JSON.stringify(x.params).slice(0, 160))}</td></tr>`).join("")}</table>`;
+    $("#users").innerHTML = `<table><tr><th>Имя</th><th>Роль</th><th>WEEEK ID</th></tr>${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td class="small">${esc(u.weeek_user_id || "")}</td></tr>`).join("")}</table>
+    <div class="small muted">Роли: viewer — только смотрит; creative — загружает креативы; buyer — ставит задачи и ведёт эксперименты; admin — всё, включая настройки.</div>
+    <form id="uf2" class="row"><input name="name" placeholder="Имя" required><select name="role"><option>viewer</option><option>creative</option><option>buyer</option><option>admin</option></select><input name="weeek_user_id" placeholder="WEEEK ID (необязательно)"><button>Добавить и выдать вход</button></form>`;
+    $("#uf2").onsubmit = async (e) => { e.preventDefault(); const r = await api("/users", {body: Object.fromEntries(new FormData(e.target))}); alertBox(`Ссылка для входа (покажется один раз, перешли человеку лично):\n${location.origin}/?token=${r.token}`); };
+    await loadAudit();
   } catch { $("#users").innerHTML = "<span class='muted'>Доступно администратору</span>"; $("#audit").innerHTML = "<span class='muted'>Доступно администратору</span>"; }
 };
 

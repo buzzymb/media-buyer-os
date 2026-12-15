@@ -19,7 +19,7 @@ from ..agent import tools as T
 from ..config import settings
 from ..services import aio, analysis_queue, digest, monitor, recommend, research, scheduler, telegram
 from ..db import get_db
-from ..models import (AdCreativeMap, Approach, ApproachCategory, ApproachClassification, AssignmentRule, AuditLog,
+from ..models import (AppSetting, AdCreativeMap, Approach, ApproachCategory, ApproachClassification, AssignmentRule, AuditLog,
                       Conversation, Creative, Experiment, ImportBatch, KnowledgeEntry, Landing, MemoryItem,
                       LandingCheck, PendingAction, StatRow, TaskDraft, TaskTemplate, User, WeeekTask)
 from ..security import ROLES, audit, current_user, hash_token, new_token, require_role
@@ -117,15 +117,30 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(viewer)):
 
 
 @router.get("/audit")
-def audit_log(limit: int = 200, db: Session = Depends(get_db), user: User = Depends(admin)):
-    rows = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(limit).all()
+def audit_log(limit: int = 200, actor: str | None = None, db: Session = Depends(get_db), user: User = Depends(admin)):
+    q = db.query(AuditLog)
+    if actor:
+        q = q.filter(AuditLog.actor == actor)
+    rows = q.order_by(AuditLog.id.desc()).limit(min(limit, 1000)).all()
     return [{"ts": r.ts.isoformat(), "user_id": r.user_id, "actor": r.actor, "action": r.action, "params": r.params,
              "status": r.status, "detail": r.detail} for r in rows]
 
 
 @router.get("/ai-usage")
 def ai_usage(days: int = 30, db: Session = Depends(get_db), user: User = Depends(viewer)):
-    return llm.usage_summary(db, days)
+    return {**llm.usage_summary(db, days), "llm_enabled": settings.llm_enabled}
+
+
+class BudgetIn(BaseModel):
+    daily_budget_usd: float = Field(..., ge=0, le=10000)
+
+
+@router.post("/ai-usage/budget")
+def ai_budget(body: BudgetIn, db: Session = Depends(get_db), user: User = Depends(admin)):
+    db.merge(AppSetting(key="llm_daily_budget", value=body.daily_budget_usd))
+    audit(db, "ai:budget", body.model_dump(), user=user)
+    db.commit()
+    return {"daily_budget_usd": body.daily_budget_usd}
 
 
 # ---------------- Креативы ----------------
