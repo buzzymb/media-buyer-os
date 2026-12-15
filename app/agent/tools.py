@@ -562,13 +562,20 @@ def _workload(ctx, a):
         q = q.filter(WeeekTask.is_test.is_(False))
     for t in q.all():
         for who in t.assignees or ["(не назначено)"]:
-            p = per.setdefault(who, {"active": 0, "overdue": 0, "completed": 0})
+            p = per.setdefault(who, {"active": 0, "overdue": 0, "completed": 0, "overdue_tasks": [], "active_tasks": []})
             if t.completed:
                 p["completed"] += 1
             else:
                 p["active"] += 1
+                item = {"id": t.weeek_id, "title": t.title, "due": t.due}
                 if t.due and str(t.due)[:10] < today:
                     p["overdue"] += 1
+                    p["overdue_tasks"].append(item)
+                else:
+                    p["active_tasks"].append(item)
+    for p in per.values():
+        p["overdue_tasks"] = sorted(p["overdue_tasks"], key=lambda x: str(x["due"]))[:20]
+        p["active_tasks"] = sorted(p["active_tasks"], key=lambda x: str(x["due"] or "9999"))[:20]
     return {"by_assignee": per, "note": "Качество работы не оценивается по рекламной конверсии: на неё влияют факторы вне контроля исполнителя."}
 
 

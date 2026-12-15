@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api.routes import router
@@ -29,7 +29,11 @@ def create_app() -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(WEB / "index.html")
+        # Версия в ссылках на JS/CSS, чтобы браузер после обновления не брал старые файлы из кэша.
+        ver = str(int(max((WEB / f).stat().st_mtime for f in ("app.js", "style.css"))))
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        html = html.replace("/static/app.js", f"/static/app.js?v={ver}").replace("/static/style.css", f"/static/style.css?v={ver}")
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     return app
 

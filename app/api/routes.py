@@ -702,6 +702,14 @@ def weeek_tree(db: Session = Depends(get_db), user: User = Depends(viewer)):
         raise HTTPException(502, str(e))
 
 
+@router.get("/weeek/members")
+def weeek_members(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    try:
+        return [{"id": str(m.get("id")), "name": weeek.member_name(m)} for m in weeek.client(db).members()]
+    except weeek.WeeekError as e:
+        raise HTTPException(502, str(e))
+
+
 class ImportTasksIn(BaseModel):
     project_id: str | None = None
     board_id: str | None = None

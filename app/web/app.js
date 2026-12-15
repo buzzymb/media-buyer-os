@@ -36,7 +36,7 @@ const SECTIONS = [
   ["АНАЛИТИКА", null],
   ["cranalytics", "Creative Analytics"], ["lanalytics", "Landing Analytics"], ["funnel", "Funnel Analytics"], ["experiments", "Experiments"], ["reports", "Reports"],
   ["КОМАНДА", null],
-  ["weeek", "WEEEK"], ["team", "Team"], ["research", "Research", "этап 6"],
+  ["weeek", "WEEEK"], ["team", "Команда"], ["research", "Research", "этап 6"],
   ["СИСТЕМА", null],
   ["memory", "Agent Memory"], ["integrations", "Integrations"], ["settings", "Settings"],
 ];
@@ -407,8 +407,16 @@ VIEWS.weeek = async (v, tab) => {
   const w = $("#wv");
   if (tab === "tasks") {
     const t = await api("/weeek/tasks");
-    w.innerHTML = `<div class="row"><button id="wimp">Импортировать задачи из WEEEK</button></div><div class="card"><table><tr><th>ID</th><th>Название</th><th>Исполнители</th><th>Дедлайн</th><th>Статус</th></tr>${t.map((x) => `<tr><td class="mono">${esc(x.id)} ${testTag(x.is_test)}</td><td>${esc(x.title)} ${x.by_agent ? tag("агент") : ""}</td><td>${esc(x.assignees.join(", "))}</td><td>${esc(x.due || "")}</td><td>${x.completed ? tag("готово", "t-ok") : tag("активна")}</td></tr>`).join("") || "<tr><td class='muted' colspan=5>нет — импортируйте</td></tr>"}</table></div>`;
-    $("#wimp").onclick = async () => { try { alertBox(JSON.stringify(await api("/weeek/import", {body: {}}), null, 1)); } catch (e) { alertBox(e.message); } route(); };
+    w.innerHTML = `<div class="row"><button id="wimp">Импортировать задачи из WEEEK</button></div><div id="wres"></div><div class="card"><table><tr><th>ID</th><th>Название</th><th>Исполнители</th><th>Дедлайн</th><th>Статус</th></tr>${t.map((x) => `<tr><td class="mono">${esc(x.id)} ${testTag(x.is_test)}</td><td>${esc(x.title)} ${x.by_agent ? tag("агент") : ""}</td><td>${esc(x.assignees.join(", "))}</td><td>${esc(x.due || "")}</td><td>${x.completed ? tag("готово", "t-ok") : tag("активна")}</td></tr>`).join("") || "<tr><td class='muted' colspan=5>нет — импортируйте</td></tr>"}</table></div>`;
+    $("#wimp").onclick = async (ev) => {
+      const b = ev.target; b.disabled = true; b.textContent = "Импортирую… это может занять до пары минут";
+      $("#wres").innerHTML = "";
+      try {
+        const r = await api("/weeek/import", {body: {}});
+        $("#wres").innerHTML = `<div class="banner">Готово! Новых задач: <b>${r.imported}</b>, обновлено: <b>${r.updated}</b>, всего получено из WEEEK: <b>${r.total}</b>.${r.total ? "" : " WEEEK не вернул ни одной задачи: проверь, что у токена есть доступ к проектам."}</div>`;
+        setTimeout(route, 2500);
+      } catch (e) { $("#wres").innerHTML = errBox(e); b.disabled = false; b.textContent = "Импортировать задачи из WEEEK"; }
+    };
   } else if (tab === "new") {
     w.innerHTML = `<div class="card"><p class="muted">Опишите задачу обычным языком. Агент определит GEO, язык, подход, найдёт прошлые креативы и статистику, проверит права и подготовит черновик ТЗ.</p>
     <textarea id="treq" placeholder="Поставь таск на три креатива под Бразилию в формате интервью"></textarea><div class="row"><select id="tkind"><option value="">тип: авто</option><option value="creative_video">видео</option><option value="creative_image">статика</option><option value="adaptation">адаптация</option><option value="landing">новый лендинг</option><option value="landing_fix">доработка лендинга</option></select><input id="tlp" placeholder="LP код (для лендинга)"><button id="tgo">Подготовить</button></div></div><div id="tres"></div>`;
@@ -459,11 +467,15 @@ function showDraft(r, target) {
   };
 }
 VIEWS.team = async (v) => {
-  const [tree, wl] = await Promise.all([api("/weeek/tree").catch(() => ({members: []})), api("/team/workload").catch(() => null)]);
-  const data = wl?.by_assignee || {};
-  const names = Object.fromEntries((tree.members || []).map((m) => [m.id, m.name]));
-  v.innerHTML = `<h1>Team</h1><div class="small muted">Качество работы не оценивается по рекламной конверсии: на неё влияют факторы вне контроля исполнителя.</div>
-  <div class="card"><table><tr><th>Исполнитель</th><th>Активные</th><th>Просроченные</th><th>Завершённые</th></tr>${Object.entries(data).map(([id, x]) => `<tr><td>${esc(names[id] || id)}</td><td class="num">${x.active}</td><td class="num">${x.overdue}</td><td class="num">${x.completed}</td></tr>`).join("") || "<tr><td colspan=4 class='muted'>нет данных — импортируйте задачи WEEEK</td></tr>"}</table></div>`;
+  const [members, wl] = await Promise.all([api("/weeek/members").catch(() => []), api("/team/workload").catch(() => null)]);
+  const names = Object.fromEntries(members.map((m) => [m.id, m.name]));
+  const rows = Object.entries(wl?.by_assignee || {}).sort((a, b) => b[1].overdue - a[1].overdue || b[1].active - a[1].active);
+  const list = (arr, cls) => arr.map((t) => `<div class="small">${tag(t.due ? String(t.due).slice(0, 10) : "без срока", cls)} ${esc(t.title)}</div>`).join("");
+  v.innerHTML = `<h1>Команда</h1><div class="small muted">Кто сколько задач тянет по данным WEEEK. Чтобы обновить цифры, нажми «Импортировать задачи» в разделе WEEEK. Качество работы не оценивается по рекламной конверсии: на неё влияют факторы вне контроля исполнителя.</div>
+  ${rows.map(([id, x]) => `<div class="card" style="margin-bottom:8px"><b>${esc(names[id] || (id === "(не назначено)" ? "Без исполнителя" : id))}</b>
+    <span class="row" style="display:inline-flex;margin:0 0 0 10px">${tag("в работе: " + x.active)} ${x.overdue ? tag("просрочено: " + x.overdue, "t-bad") : tag("просрочек нет", "t-ok")} ${tag("сделано: " + x.completed)}</span>
+    ${x.overdue_tasks?.length ? `<details open><summary>Просроченные</summary>${list(x.overdue_tasks, "t-bad")}</details>` : ""}
+    ${x.active_tasks?.length ? `<details><summary>В работе</summary>${list(x.active_tasks, "")}</details>` : ""}</div>`).join("") || "<div class='muted'>Пока пусто: импортируй задачи в разделе WEEEK.</div>"}`;
 };
 VIEWS.research = async (v) => { v.innerHTML = `<h1>Research</h1><div class="placeholder">Research Agent запланирован на этап 6 (приоритетное GEO — Brazil). Агент не генерирует новости и события: в MVP доступны только сохранённые внешние источники в Knowledge Base (тип источника «external»).</div>`; };
 

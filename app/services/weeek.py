@@ -111,14 +111,18 @@ class LiveWeeek:
     def tasks(self, *, project_id=None, board_id=None, column_id=None, completed: bool | None = None,
               per_page: int = 100, max_pages: int = 50) -> list[dict]:
         out: list[dict] = []
+        seen: set[str] = set()
         for page in range(max_pages):
             params = {"projectId": project_id, "boardId": board_id, "boardColumnId": column_id,
                       "perPage": per_page, "offset": page * per_page, "all": 1 if completed is None else None,
                       "completed": None if completed is None else int(bool(completed))}
             data = self._req("tasks", params=params)
             items = _pick(data, "tasks", "data") or []
-            out.extend(items)
-            if not data.get("hasMore") or not items:
+            fresh = [t for t in items if str(t.get("id")) not in seen]
+            seen.update(str(t.get("id")) for t in fresh)
+            out.extend(fresh)
+            log.info("WEEEK tasks page %s: %s задач (новых %s)", page, len(items), len(fresh))
+            if not data.get("hasMore") or not fresh:
                 break
         return out
 
