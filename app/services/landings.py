@@ -356,13 +356,82 @@ def landing_dict(l: Landing, full: bool = False) -> dict:
     return d
 
 
+def _blocks_text(lv: LandingVersion) -> list[str]:
+    """Текст страницы по смысловым кусочкам (абзацы, заголовки, пункты) — для сравнения версий."""
+    try:
+        html = Path(lv.html_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return [x for x in (lv.text or "").split("\n") if x.strip()]
+    soup = BeautifulSoup(html, "html.parser")
+    for t in soup(["script", "style", "noscript", "svg"]):
+        t.decompose()
+    out = []
+    for el in soup.find_all(["h1", "h2", "h3", "h4", "p", "li", "button", "a", "label", "blockquote", "td"]):
+        if el.find(["p", "li", "h1", "h2", "h3"]):
+            continue
+        t = " ".join(el.get_text(" ", strip=True).split())
+        if len(t) >= 3 and (not out or out[-1] != t):
+            out.append(t)
+    return out
+
+
 def compare_versions(a: LandingVersion, b: LandingVersion) -> dict:
+    import difflib
+
     sa, sb = a.structure or {}, b.structure or {}
+    ta, tb = a.tech or {}, b.tech or {}
     ha = [h["text"] for h in sa.get("headings", [])]
     hb = [h["text"] for h in sb.get("headings", [])]
-    return {"a": a.version, "b": b.version,
+    ca = [c["text"] for c in sa.get("ctas", [])]
+    cb = [c["text"] for c in sb.get("ctas", [])]
+    fa = sorted({f.get("name") or f.get("type") or "" for form in sa.get("forms", []) for f in form.get("fields", [])} - {""})
+    fb = sorted({f.get("name") or f.get("type") or "" for form in sb.get("forms", []) for f in form.get("fields", [])} - {""})
+    xa, xb = _blocks_text(a), _blocks_text(b)
+    added, removed, changed = [], [], []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=xa, b=xb, autojunk=False).get_opcodes():
+        if op == "insert":
+            added += xb[j1:j2]
+        elif op == "delete":
+            removed += xa[i1:i2]
+        elif op == "replace":
+            for k in range(max(i2 - i1, j2 - j1)):
+                old = xa[i1 + k] if i1 + k < i2 else None
+                new = xb[j1 + k] if j1 + k < j2 else None
+                if old and new:
+                    changed.append({"was": old, "now": new})
+                elif new:
+                    added.append(new)
+                elif old:
+                    removed.append(old)
+    numbers = []
+    for label, va, vb in [("Блоков на странице", len(sa.get("blocks", [])), len(sb.get("blocks", []))),
+                          ("Слов", sa.get("word_count"), sb.get("word_count")),
+                          ("Форм", len(sa.get("forms", [])), len(sb.get("forms", []))),
+                          ("Картинок", len(sa.get("_images", [])), len(sb.get("_images", []))),
+                          ("Загрузка, сек", ta.get("load_time_sec"), tb.get("load_time_sec")),
+                          ("Размер, КБ", round(ta["size_bytes"] / 1024) if ta.get("size_bytes") else None,
+                           round(tb["size_bytes"] / 1024) if tb.get("size_bytes") else None)]:
+        numbers.append({"label": label, "a": va, "b": vb, "changed": va != vb})
+    def name(lv):
+        return f"{lv.landing.code} v{lv.version}"
+    summary = []
+    if added or removed or changed:
+        summary.append(f"Текст: добавлено {len(added)}, убрано {len(removed)}, изменено {len(changed)} фрагментов")
+    else:
+        summary.append("Текст страницы не изменился")
+    if ca != cb:
+        summary.append("Поменялись кнопки")
+    if fa != fb:
+        summary.append("Поменялись поля формы")
+    if [h for h in hb if h not in ha] or [h for h in ha if h not in hb]:
+        summary.append("Поменялись заголовки")
+    return {"a": a.version, "b": b.version, "a_name": name(a), "b_name": name(b), "summary": summary,
             "headings_added": [h for h in hb if h not in ha], "headings_removed": [h for h in ha if h not in hb],
-            "cta_a": [c["text"] for c in sa.get("ctas", [])], "cta_b": [c["text"] for c in sb.get("ctas", [])],
+            "cta_a": ca, "cta_b": cb, "cta_added": [c for c in cb if c not in ca], "cta_removed": [c for c in ca if c not in cb],
+            "form_fields_a": fa, "form_fields_b": fb,
+            "disclaimers_a": sa.get("disclaimers_found", []), "disclaimers_b": sb.get("disclaimers_found", []),
+            "text_added": added[:60], "text_removed": removed[:60], "text_changed": changed[:60], "numbers": numbers,
+            # обратная совместимость
             "blocks_a": len(sa.get("blocks", [])), "blocks_b": len(sb.get("blocks", [])),
             "words_a": sa.get("word_count"), "words_b": sb.get("word_count"),
             "forms_a": len(sa.get("forms", [])), "forms_b": len(sb.get("forms", []))}

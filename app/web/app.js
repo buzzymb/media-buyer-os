@@ -384,7 +384,7 @@ VIEWS.landings = async (v, code) => {
   const bad = mon.items.filter((x) => x.last && x.last.alerts.length);
   const state = (l) => { const c = lastBy[l.code]; if (!l.url) return "<span class='muted small'>без адреса</span>"; if (!c) return "<span class='muted small'>ещё не проверялся</span>";
     return `${!c.ok ? tag("не работает", "t-bad") : c.alerts.length ? tag("есть проблемы: " + c.alerts.length, "t-warn") : tag("всё ок", "t-ok")} <span class="muted small">${esc(c.checked_at.slice(0, 16).replace("T", " "))}</span>`; };
-  v.innerHTML = `<h1>Landing Library</h1><div class="row"><button id="lnew">+ Лендинг</button><button class="sec" id="lrun">Проверить все сейчас</button><button class="sec" id="lcmp">Сравнить</button>
+  v.innerHTML = `<h1>Landing Library</h1><div class="row"><button id="lnew">+ Лендинг</button><button class="sec" id="lnewtask">Задача на новый ленд</button><button class="sec" id="lrun">Проверить все сейчас</button><button class="sec" id="lcmp">Сравнить два ленда / версии</button>
   <span class="small muted">${mon.interval_hours > 0 ? `Автопроверка лендов с адресом: раз в ${mon.interval_hours} ч (пока программа запущена)` : "Автопроверка выключена"}</span></div><div id="lrunres"></div>
   ${bad.length ? `<div class="card" style="border-color:var(--warn);margin-bottom:10px"><h2>⚠️ Требуют внимания (${bad.length})</h2>${bad.map((x) => `<div class="tlink" onclick="location.hash='landings/${esc(x.code)}'"><b>${esc(x.code)}</b> ${esc(x.name)}: ${x.last.alerts.map(esc).join("; ")}</div>`).join("")}</div>` : ""}
   <div class="card"><table><thead><tr><th>Код</th><th>Название</th><th>URL</th><th>GEO</th><th>Тип</th><th>Версий</th><th>Состояние</th></tr></thead><tbody>
@@ -402,7 +402,12 @@ VIEWS.landings = async (v, code) => {
     <div><button>Добавить и проанализировать</button></div></form><div id="lres"></div>`);
     $("#lf").onsubmit = async (e) => { e.preventDefault(); $("#lres").innerHTML = "<span class='muted'>Загрузка…</span>"; try { const r = await api("/landings", {body: new FormData(e.target)}); closeModal(); location.hash = "landings/" + r.landing.code; } catch (err) { $("#lres").innerHTML = errBox(err); } };
   };
-  $("#lcmp").onclick = async () => { const a = prompt("Первый (LP_BR_001 или LP_BR_001@1)"), b = prompt("Второй"); if (a && b) { try { alertBox(JSON.stringify(await api("/landings/compare", {body: {a, b}}), null, 1)); } catch (e) { alertBox(e.message); } } };
+  $("#lcmp").onclick = () => compareLandingsUI();
+  $("#lnewtask").onclick = () => {
+    modal(`<h1>Задача на новый лендинг</h1><p class="muted">Опиши обычными словами, что нужно. Программа подберёт похожие ленды из библиотеки, исполнителя по правилам назначения и соберёт ТЗ.</p>
+    <textarea id="nlreq" placeholder="Нужен новый преленд под Бразилию в формате квиза, оффер такой-то, как LP_BR_001 но короче"></textarea><input id="nlgeo" placeholder="GEO (необязательно)" size="6"><div class="row"><button id="nlgo">Подготовить ТЗ</button></div><div id="nlres"></div>`);
+    $("#nlgo").onclick = async () => { $("#nlres").innerHTML = "<span class='muted'>Готовлю…</span>"; try { const r = await api("/tasks/prepare", {body: {request: $("#nlreq").value, kind: "landing", geo: $("#nlgeo").value || null}}); showDraft(r, $("#nlres")); } catch (e) { $("#nlres").innerHTML = errBox(e); } };
+  };
 };
 async function landingCard(v, code) {
   const l = await api("/landings/" + code);
@@ -410,18 +415,42 @@ async function landingCard(v, code) {
   const an = last.analysis || {}, s = last.structure || {}, t = last.tech || {};
   v.innerHTML = `<h1><a href="#landings">Landing Library</a> / ${esc(l.code)} ${testTag(l.is_test)}</h1>
   <div class="row">${l.url ? `<button onclick="lAnalyze('${esc(code)}',true)">Обновить по URL и проанализировать</button>` : ""}<button class="sec" onclick="lAnalyze('${esc(code)}',false)">Переанализировать</button>
-  ${l.url ? `<button class="sec" onclick="lCheck('${esc(code)}')">Проверить сейчас (жив ли, скорость, битые ссылки)</button>` : ""}<button class="sec" onclick="lTask('${esc(code)}')">Поставить задачу на доработку</button></div><div id="lchk"></div>
+  ${l.url ? `<button class="sec" onclick="lCheck('${esc(code)}')">Проверить сейчас (жив ли, скорость, битые ссылки)</button>` : ""}<button class="sec" onclick="lTask('${esc(code)}')">Поставить задачу на доработку</button>${l.history.length >= 2 ? `<button class="sec" onclick="compareLandingsUI('${esc(code)}@${l.history[l.history.length - 2].version}','${esc(code)}@${l.history[l.history.length - 1].version}')">Что поменялось с прошлой версии</button>` : ""}<button class="sec" onclick="compareLandingsUI('${esc(code)}@${last.version ?? 1}')">Сравнить с другим</button></div><div id="lchk"></div>
   <div class="grid g2"><div class="card"><h2>Версия ${last.version ?? "—"} ${tag(an.method || "—")}</h2><table>
   ${[["URL", l.url], ["GEO/язык", `${l.geo || "—"}/${l.language || "—"}`], ["Title", s.title], ["H1", (s.h1 || []).join(" | ")], ["Блоков", (s.blocks || []).length], ["CTA", (s.ctas || []).map((c) => c.text).join(" | ")], ["Формы", (s.forms || []).map((f) => f.fields.map((x) => x.name).join(",")).join(" ; ")], ["Слов", s.word_count], ["Viewport", s.has_viewport_meta ? "да" : "нет"], ["Дисклеймеры", (s.disclaimers_found || []).join(", ") || "не найдены"]].map(([k, x]) => `<tr><th style="width:120px">${k}</th><td>${fmt(x)}</td></tr>`).join("")}</table></div>
   <div class="card"><h2>Технические данные</h2>${t.status ? `<table>${[["HTTP", t.status], ["HTTPS", t.https ? "да" : "нет"], ["Редиректы", (t.redirect_chain || []).map((x) => x.status).join(" → ")], ["Загрузка HTML, с", t.load_time_sec], ["Размер, КБ", t.size_bytes ? Math.round(t.size_bytes / 1024) : null], ["Битые ресурсы", (t.resources?.broken || []).length + " из " + (t.resources?.checked ?? 0)], ["Краулер = пользователь", t.crawler_consistency?.same_content === undefined ? "—" : t.crawler_consistency.same_content ? "да" : "НЕТ"], ["LCP/CLS", t.pagespeed?.available ? `${fmt(t.pagespeed.lab.lcp_ms)} мс / ${fmt(t.pagespeed.lab.cls, 3)}` : (t.pagespeed?.note || "—")]].map(([k, x]) => `<tr><th style="width:170px">${k}</th><td>${fmt(x)}</td></tr>`).join("")}</table>` : "<span class='muted'>Импортирован HTML без URL — технический анализ недоступен</span>"}</div></div>
   <h2>Замечания</h2><div class="card"><table><tr><th>Область</th><th>Проблема</th><th>Данные</th><th>Исправление</th></tr>${(an.issues || []).map((i) => `<tr><td>${tag(i.severity, i.severity === "high" ? "t-bad" : "t-warn")} ${esc(i.area)}</td><td>${esc(i.problem)}</td><td class="small">${esc(i.evidence)}</td><td>${esc(i.fix)}</td></tr>`).join("")}</table>
   ${(an.claim_flags || []).map((f) => `<div>${tag("утверждение", "t-warn")} ${esc(f.issue)}: «${esc(f.match)}»</div>`).join("")}</div>
   ${an.ai ? `<h2>AI-анализ</h2><div class="card"><table>${Object.entries(an.ai).filter(([k]) => !["issues", "claims"].includes(k)).map(([k, x]) => `<tr><th style="width:170px">${esc(k)}</th><td>${fmt(Array.isArray(x) ? x.join(" · ") : x)}</td></tr>`).join("")}</table></div>` : ""}
-  <h2>История версий</h2><div class="card">${l.history.map((h) => `<div class="mono">v${h.version} · ${esc(h.created_at)} · ${esc(h.source)} · ${esc(h.hash)}</div>`).join("")}</div>
+  <h2>История версий</h2><div class="card">${l.history.slice().reverse().map((h, i, arr) => `<div class="row" style="margin:2px 0"><b>v${h.version}</b> <span class="muted">${esc(h.created_at.slice(0, 16).replace("T", " "))} · ${h.source === "url" ? "снято с сайта" : "загружен HTML"}</span>${i < arr.length - 1 ? ` <a href="javascript:void(0)" class="small" onclick="compareLandingsUI('${esc(code)}@${arr[i + 1].version}','${esc(code)}@${h.version}')">что поменялось</a>` : ""}</div>`).join("")}</div>
   <h2>Статистика</h2><div class="card">${l.statistics.items.length ? statTable(l.statistics.items[0]) : "<span class='muted'>нет данных</span>"}<div class="small muted">${esc(l.statistics.note)}</div></div><div id="lchecks"></div>`;
   drawChecks(code);
 }
 async function lAnalyze(code, refresh) { modal("<div class='muted'>Анализ…</div>"); try { await api(`/landings/${code}/analyze`, {body: {refresh}}); closeModal(); route(); } catch (e) { modal(errBox(e)); } }
+async function compareLandingsUI(preA, preB) {
+  const r = await api("/landings");
+  const opts = r.results.flatMap((l) => Array.from({length: l.versions}, (_, i) => ({v: `${l.code}@${i + 1}`, n: `${l.code} v${i + 1} — ${l.name}`})));
+  const sel = (id, pre) => `<select id="${id}">${opts.map((o) => `<option value="${esc(o.v)}" ${o.v === pre ? "selected" : ""}>${esc(o.n)}</option>`).join("")}</select>`;
+  modal(`<h1>Сравнение лендингов</h1><div class="row">Было ${sel("cA", preA)} Стало ${sel("cB", preB || (opts.find((o) => o.v !== preA) || {}).v)} <button id="cGo">Сравнить</button></div><div id="cOut"></div>`);
+  const go = async () => {
+    $("#cOut").innerHTML = "<span class='muted'>Сравниваю…</span>";
+    try {
+      const x = await api("/landings/compare", {body: {a: $("#cA").value, b: $("#cB").value}});
+      const list = (arr, cls) => arr.length ? arr.map((t) => `<div class="small" style="padding:2px 0">${cls === "add" ? "➕" : "➖"} ${esc(t)}</div>`).join("") : "<span class='muted small'>нет</span>";
+      const st = x.stats || {};
+      $("#cOut").innerHTML = `<div class="banner">${x.summary.map(esc).join(" · ")}</div>
+      <div class="card"><table><tr><th></th><th>${esc(x.a_name)}</th><th>${esc(x.b_name)}</th></tr>${x.numbers.map((n) => `<tr><td>${esc(n.label)}</td><td class="num">${fmt(n.a)}</td><td class="num" style="${n.changed ? "color:var(--warn)" : ""}">${fmt(n.b)}</td></tr>`).join("")}
+      <tr><td>Кнопки</td><td class="small">${esc(x.cta_a.join(" | ") || "—")}</td><td class="small">${esc(x.cta_b.join(" | ") || "—")}</td></tr>
+      <tr><td>Поля формы</td><td class="small">${esc(x.form_fields_a.join(", ") || "—")}</td><td class="small">${esc(x.form_fields_b.join(", ") || "—")}</td></tr>
+      <tr><td>Дисклеймеры</td><td class="small">${esc((x.disclaimers_a || []).join(", ") || "—")}</td><td class="small">${esc((x.disclaimers_b || []).join(", ") || "—")}</td></tr></table></div>
+      ${x.text_changed.length ? `<h2>Изменённый текст (${x.text_changed.length})</h2><div class="card">${x.text_changed.map((c) => `<div class="small" style="margin-bottom:6px"><span style="color:var(--bad)">было:</span> ${esc(c.was)}<br><span style="color:var(--ok)">стало:</span> ${esc(c.now)}</div>`).join("")}</div>` : ""}
+      <div class="grid g2"><div><h2>Добавлено (${x.text_added.length})</h2><div class="card">${list(x.text_added, "add")}</div></div><div><h2>Убрано (${x.text_removed.length})</h2><div class="card">${list(x.text_removed, "rm")}</div></div></div>
+      ${Object.values(st).some(Boolean) ? `<h2>Статистика</h2><div class="small muted">${esc(x.note)}</div><div class="card">${Object.entries(st).map(([k, m]) => `<div><b>${esc(k)}</b>: ${m ? `CR клик→рега ${fmt(m.cr_click_reg)}, CPA ${fmt(m.cpa_ftd)}, депов ${fmt(m.ftd)}` : "нет данных"}</div>`).join("")}</div>` : ""}`;
+    } catch (e) { $("#cOut").innerHTML = errBox(e); }
+  };
+  $("#cGo").onclick = go;
+  if (preA && preB) go();
+}
 async function lCheck(code) {
   $("#lchk").innerHTML = "<span class='muted'>Проверяю…</span>";
   try { const c = await api(`/landings/${code}/check`, {method: "POST"}); $("#lchk").innerHTML = `<div class="banner">${c.alerts.length ? "Найдено: " + c.alerts.map(esc).join("; ") : "Всё ок: страница открывается, проблем не найдено."}</div>`; drawChecks(code); }
