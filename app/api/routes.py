@@ -16,6 +16,7 @@ from .. import llm
 from ..agent import core as agent
 from ..agent import tools as T
 from ..config import settings
+from ..services import aio
 from ..db import get_db
 from ..models import (AdCreativeMap, Approach, ApproachCategory, ApproachClassification, AssignmentRule, AuditLog,
                       Conversation, Creative, Experiment, ImportBatch, KnowledgeEntry, Landing, MemoryItem,
@@ -59,7 +60,7 @@ def status(db: Session = Depends(get_db), user: User = Depends(viewer)):
             "ffmpeg": {"available": bool(sh.which("ffmpeg") and sh.which("ffprobe"))},
             "weeek": weeek.status(db),
             "meta": {"connected": False, "note": "Этап 4. Сейчас статистика Meta импортируется через CSV."},
-            "tracker": {"connected": False, "note": "Этап 4. Сейчас статистика трекера импортируется через CSV."},
+            "tracker": {"connected": aio.configured(), "note": "AIO: справочники кампаний и лендингов через Data API; статистика — загрузкой отчётов CSV/Excel." if aio.configured() else "AIO не подключён (AIO_TOKEN в .env). Статистика загружается отчётами CSV/Excel."},
             "telegram": {"connected": bool(settings.telegram_bot_token), "note": "Этап 6"},
             "database": {"url": settings.database_url.split("@")[-1].split("///")[-1]},
         },
@@ -1125,3 +1126,32 @@ def daily(db: Session = Depends(get_db), user: User = Depends(viewer)):
 
 def _404(what: str):
     raise HTTPException(404, f"{what} не найден")
+
+
+# ---------------- AIO ----------------
+
+@router.get("/aio/status")
+def aio_status(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return {"configured": aio.configured(), "tenant_set": bool(settings.aio_tenant_id), "synced_at": aio.synced_at(db),
+            "counts": {e: len(aio.stored(db, e)) for e in aio.SYNC}}
+
+
+@router.post("/aio/check")
+def aio_check(db: Session = Depends(get_db), user: User = Depends(buyer)):
+    return aio.check()
+
+
+@router.post("/aio/sync")
+def aio_sync(db: Session = Depends(get_db), user: User = Depends(buyer)):
+    try:
+        res = aio.sync(db)
+    except aio.AioError as e:
+        raise HTTPException(400, str(e))
+    audit(db, "aio_sync", res["counts"], user=user)
+    db.commit()
+    return res
+
+
+@router.get("/aio/campaigns")
+def aio_campaigns(db: Session = Depends(get_db), user: User = Depends(viewer)):
+    return aio.stored(db, "campaigns")

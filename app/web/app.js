@@ -34,7 +34,7 @@ const SECTIONS = [
   ["БИБЛИОТЕКИ", null],
   ["creatives", "Creative Library"], ["approaches", "Approach Library"], ["landings", "Landing Library"], ["knowledge", "Knowledge Base"],
   ["АНАЛИТИКА", null],
-  ["cranalytics", "Creative Analytics"], ["lanalytics", "Landing Analytics"], ["funnel", "Funnel Analytics"], ["experiments", "Experiments"], ["reports", "Reports"],
+  ["cranalytics", "Creative Analytics"], ["lanalytics", "Landing Analytics"], ["funnel", "Funnel Analytics"], ["experiments", "Experiments"], ["reports", "Reports"], ["aio", "AIO (трекер)"],
   ["КОМАНДА", null],
   ["weeek", "WEEEK"], ["team", "Команда"], ["research", "Research", "этап 6"],
   ["СИСТЕМА", null],
@@ -589,6 +589,43 @@ VIEWS.memory = async (v) => {
 async function memDecide(id, approve) { await api(`/memory/${id}/confirm`, {body: {approve}}); route(); }
 async function memDel(id) { await api(`/memory/${id}`, {method: "DELETE"}); route(); }
 
+VIEWS.aio = async (v) => {
+  const st = await api("/aio/status");
+  v.innerHTML = `<h1>AIO (трекер) ${st.configured ? tag("ключ вписан", "t-ok") : tag("не подключён", "t-warn")}</h1>
+  <div class="small muted">Через API AIO подтягиваются кампании, лендинги, источники и офферы. Цифры (расход, клики, депы) AIO через API не отдаёт, их загружаешь отчётом: Creative Analytics → «Загрузить отчёт».
+  ${st.configured ? "" : "<br><b>Чтобы подключить:</b> впиши AIO_TOKEN и AIO_TENANT_ID в файл .env и перезапусти программу."}</div>
+  <div class="row"><button id="async" ${st.configured ? "" : "disabled"}>Подтянуть из AIO</button><button class="sec" id="achk" ${st.configured ? "" : "disabled"}>Проверить доступ</button>
+  <span class="small muted">${st.synced_at ? "последний раз: " + esc(st.synced_at.slice(0, 16).replace("T", " ")) : ""}</span></div><div id="ares"></div><div id="alist"></div>`;
+  const drawList = async () => {
+    const c = await api("/aio/campaigns");
+    $("#alist").innerHTML = c.length ? `<h2>Кампании (${c.length})</h2><input id="aq" class="grow" placeholder="Поиск по названию, гео, лендингу" style="width:100%;margin-bottom:6px"><div class="card" id="atab"></div>` : "";
+    const draw = () => {
+      const q = ($("#aq")?.value || "").toLowerCase();
+      const f = c.filter((x) => !q || [x.name, x.country, (x.countries || []).join(" "), (x.landings || []).join(" "), x.owner].join(" ").toLowerCase().includes(q));
+      $("#atab").innerHTML = `<table><tr><th>ID</th><th>Название</th><th>Гео</th><th>Языки</th><th>Лендинги</th><th>Владелец</th><th>Создана</th><th></th></tr>${f.map((x) => `<tr style="${x.archived ? "opacity:.5" : ""}"><td class="mono">${esc(x.id)}</td><td>${esc(x.name)}</td><td>${esc((x.countries || []).join(", ") || x.country || "")}</td><td>${esc((x.languages || []).join(", "))}</td><td class="small">${esc((x.landings || []).join(", "))}</td><td>${esc(x.owner || "")}</td><td class="muted">${esc((x.created_at || "").slice(0, 10))}</td><td>${x.archived ? tag("архив") : ""}</td></tr>`).join("")}</table>`;
+    };
+    if (c.length) { $("#aq").oninput = draw; draw(); }
+  };
+  $("#async").onclick = async (ev) => {
+    const b = ev.target; b.disabled = true; b.textContent = "Тяну из AIO…";
+    try {
+      const r = await api("/aio/sync", {method: "POST"});
+      const names = {campaigns: "кампаний", landings: "лендингов", sources: "источников", destinations: "офферов"};
+      $("#ares").innerHTML = `<div class="banner">Готово: ${Object.entries(r.counts).map(([k, n]) => `${n} ${names[k] || k}`).join(", ") || "ничего"}.${Object.keys(r.errors).length ? "<br>Не получилось: " + Object.entries(r.errors).map(([k, e]) => `${esc(names[k] || k)}: ${esc(e)}`).join("; ") : ""}</div>`;
+      await drawList();
+    } catch (e) { $("#ares").innerHTML = errBox(e); }
+    b.disabled = false; b.textContent = "Подтянуть из AIO";
+  };
+  $("#achk").onclick = async () => {
+    $("#ares").innerHTML = "<span class='muted'>Проверяю…</span>";
+    try {
+      const r = await api("/aio/check", {method: "POST"});
+      $("#ares").innerHTML = `<div class="card"><table><tr><th>Раздел</th><th>Доступ</th><th>Поля / ошибка</th></tr>${r.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.ok ? tag("есть", "t-ok") : tag("нет", "t-bad")}</td><td class="small">${esc(x.ok ? x.fields.join(", ") : x.error)}</td></tr>`).join("")}</table></div>`;
+    } catch (e) { $("#ares").innerHTML = errBox(e); }
+  };
+  await drawList();
+};
+
 // ---------------- Интеграции и настройки ----------------
 VIEWS.integrations = async (v) => {
   const s = await api("/status"); const i = s.integrations;
@@ -600,7 +637,7 @@ VIEWS.integrations = async (v) => {
   ${row("FFmpeg", i.ffmpeg.available, "анализ видео")}
   ${row("WEEEK Public API", i.weeek.connected, i.weeek.mode === "test" ? "ТЕСТОВЫЙ РЕЖИМ — имитация" : (i.weeek.workspace || i.weeek.error || ""))}
   ${row("Meta Marketing API", i.meta.connected, i.meta.note)}
-  ${row("Трекер (Keitaro/Binom)", i.tracker.connected, i.tracker.note)}
+  ${row("Трекер AIO", i.tracker.connected, i.tracker.note)}
   ${row("Telegram Bot API", i.telegram.connected, i.telegram.note)}
   ${row("База данных", true, i.database.url)}</table></div>`;
 };

@@ -75,6 +75,11 @@ class Settings:
     weeek_task_url_template: str = field(default_factory=lambda: _env(
         "WEEEK_TASK_URL_TEMPLATE", "https://app.weeek.net/ws/{workspace_id}/task/{task_id}"))
 
+    # AIO Data API (токен передаётся GET-параметром token, тенант — заголовком X-Tenant-Id)
+    aio_token: str = field(default_factory=lambda: _env("AIO_TOKEN", ""))
+    aio_tenant_id: str = field(default_factory=lambda: _env("AIO_TENANT_ID", ""))
+    aio_base_url: str = field(default_factory=lambda: _env("AIO_BASE_URL", "https://app.aio.tech/api/v1/data"))
+
     # Media Buyer OS
     mbos_api_url: str = field(default_factory=lambda: _env("MBOS_API_URL", ""))
     mbos_api_token: str = field(default_factory=lambda: _env("MBOS_API_TOKEN", ""))
